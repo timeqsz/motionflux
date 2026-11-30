@@ -375,8 +375,8 @@
     },
     {
       "path": "atoms/studio.mjs",
-      "bytes": 742880,
-      "sha256": "05e6f172875028c4817ade9f57525fbcca0b833c50fd4805981fd8e67daa8daf"
+      "bytes": 791802,
+      "sha256": "0a092d5c9ecc848d363c56ea8eb23962ba7ee84067859f125d70e066116d5409"
     },
     {
       "path": "atoms/text.chars.md",
