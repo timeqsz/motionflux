@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 // packages/cli/src/index.ts
-import { readFile as readFile4, writeFile as writeFile8, mkdir as mkdir7, mkdtemp as mkdtemp4, rm as rm5, stat as stat6 } from "node:fs/promises";
-import { tmpdir as tmpdir4 } from "node:os";
-import { dirname as dirname6, resolve as resolve9, join as join10, extname as extname3 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFile as readFile5, writeFile as writeFile8, mkdir as mkdir7, mkdtemp as mkdtemp5, rm as rm6, stat as stat6 } from "node:fs/promises";
+import { tmpdir as tmpdir5 } from "node:os";
+import { dirname as dirname8, resolve as resolve9, join as join10, extname as extname5 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { createHash as createHash2 } from "node:crypto";
 
 // packages/catalog/src/index.ts
@@ -2453,7 +2453,7 @@ function composePattern(input, product) {
 }
 
 // packages/core/src/index.ts
-var ENGINE_VERSION = "0.8.0";
+var ENGINE_VERSION = "0.9.0";
 var ALGORITHM_VERSION = "value-noise-fnv-mix-v1";
 function freeze(value) {
   if (value && typeof value === "object") {
@@ -2642,18 +2642,18 @@ ${safeLicense ? `<details><summary>\u5B57\u4F53\u8BB8\u53EF\u4E0E\u8D44\u6E90\u8
 }
 
 // packages/cli/src/capture.ts
-import { spawn as spawn2, spawnSync as spawnSync2 } from "node:child_process";
+import { spawn as spawn2, spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // packages/cli/src/env.ts
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { access, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, extname, join } from "node:path";
 var home = () => homedir();
 var staticBrowserCandidates = () => [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -2682,12 +2682,73 @@ var staticBrowserCandidates = () => [
   ] : []
 ];
 var pathBinaries = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "msedge"];
-function resolveOnPath(binary) {
-  const locator = process.platform === "win32" ? "where" : "which";
-  const result = spawnSync(locator, [binary], { encoding: "utf8" });
-  if (result.status !== 0) return void 0;
-  const first = result.stdout.split(/\r?\n/u).map((line) => line.trim()).find(Boolean);
-  return first || void 0;
+function isExecutableFileSync(filePath) {
+  try {
+    if (!statSync(filePath).isFile()) return false;
+    accessSync(filePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function expandCandidateNames(binary) {
+  if (process.platform !== "win32" || extname(binary)) return [binary];
+  const rawExts = (process.env["PATHEXT"] ?? ".COM;.EXE;.BAT;.CMD").split(";").map((ext) => ext.trim().toLowerCase()).filter(Boolean);
+  return [...rawExts.map((ext) => `${binary}${ext}`), binary];
+}
+function resolveOnPath(binary, pathEnv = process.env["PATH"] ?? "") {
+  const dirs = pathEnv.split(delimiter).map((dir) => dir.trim()).filter(Boolean);
+  const names = expandCandidateNames(binary);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = join(dir, name);
+      if (isExecutableFileSync(candidate)) return candidate;
+    }
+  }
+  return void 0;
+}
+function fallbackToolCandidates(binary) {
+  const nodeDir = dirname(process.execPath);
+  if (binary === "npx") {
+    return process.platform === "win32" ? [
+      join(nodeDir, "npx.cmd"),
+      join(nodeDir, "npx.exe"),
+      "C:\\Program Files\\nodejs\\npx.cmd",
+      ...process.env["LOCALAPPDATA"] ? [join(process.env["LOCALAPPDATA"], "Programs\\nodejs\\npx.cmd")] : [],
+      join(home(), "scoop\\shims\\npx.cmd")
+    ] : [
+      join(nodeDir, "npx"),
+      "/opt/homebrew/bin/npx",
+      "/usr/local/bin/npx",
+      "/home/linuxbrew/.linuxbrew/bin/npx",
+      "/usr/bin/npx"
+    ];
+  }
+  if (binary === "brew") {
+    return ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"];
+  }
+  if (binary === "winget") {
+    return process.env["LOCALAPPDATA"] ? [join(process.env["LOCALAPPDATA"], "Microsoft\\WindowsApps\\winget.exe")] : [];
+  }
+  if (binary === "scoop") {
+    return [join(home(), "scoop\\shims\\scoop.cmd"), join(home(), "scoop\\shims\\scoop")];
+  }
+  if (binary === "choco") {
+    return ["C:\\ProgramData\\chocolatey\\bin\\choco.exe"];
+  }
+  if (["apt-get", "dnf", "pacman", "apk", "sudo"].includes(binary)) {
+    return [`/usr/bin/${binary}`, `/bin/${binary}`, `/usr/sbin/${binary}`];
+  }
+  return [];
+}
+function resolveToolBinary(binary, options = {}) {
+  const fromPath = resolveOnPath(binary, options.pathEnv);
+  if (fromPath) return fromPath;
+  if (options.includeFallbacks === false) return void 0;
+  for (const candidate of fallbackToolCandidates(binary)) {
+    if (isExecutableFileSync(candidate)) return candidate;
+  }
+  return void 0;
 }
 async function exists(path2) {
   return Boolean(path2 && await access(path2).then(() => true, () => false));
@@ -2748,7 +2809,7 @@ function discoverFfmpegSync(explicit) {
   }
   return "ffmpeg";
 }
-function detectPackageManagers() {
+function detectPackageManagers(options = {}) {
   const checks = process.platform === "darwin" ? [
     ["brew", "brew"],
     ["playwright", "npx"]
@@ -2765,7 +2826,7 @@ function detectPackageManagers() {
     ["brew", "brew"],
     ["playwright", "npx"]
   ];
-  return checks.filter(([, bin]) => Boolean(resolveOnPath(bin))).map(([id4]) => id4);
+  return checks.filter(([, bin]) => Boolean(resolveToolBinary(bin, options))).map(([id4]) => id4);
 }
 function withPrivilege(argv) {
   if (process.platform === "win32" || typeof process.getuid === "function" && process.getuid() === 0) {
@@ -2826,10 +2887,37 @@ function buildInstallPlan(missing, availableManagers, preferredManager = "auto")
   }
   return { steps, blocked };
 }
+function buildSpawnEnv(extraDirs) {
+  const current = (process.env["PATH"] ?? "").split(delimiter).filter(Boolean);
+  const additions = [
+    dirname(process.execPath),
+    ...extraDirs,
+    ...process.platform === "win32" ? ["C:\\Program Files\\nodejs", "C:\\ProgramData\\chocolatey\\bin", join(home(), "scoop\\shims")] : ["/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/bin", "/bin"]
+  ];
+  for (const dir of additions) {
+    if (dir && !current.includes(dir) && existsSync(dir)) current.push(dir);
+  }
+  return { ...process.env, PATH: current.join(delimiter) };
+}
 async function runInstallStep(step) {
   const [cmd, ...rest] = step.argv;
+  const resolvedCmd = resolveToolBinary(cmd) ?? cmd;
+  let resolvedRest = rest;
+  const extraDirs = [dirname(resolvedCmd)];
+  if (cmd === "sudo" && rest[0] === "-n" && rest[1]) {
+    const sub = resolveToolBinary(rest[1]);
+    if (sub) {
+      resolvedRest = ["-n", sub, ...rest.slice(2)];
+      extraDirs.push(dirname(sub));
+    }
+  }
+  const env = buildSpawnEnv(extraDirs);
   return new Promise((done) => {
-    const child = spawn(cmd, rest, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(resolvedCmd, resolvedRest, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env,
+      ...process.platform === "win32" && /\.(cmd|bat)$/iu.test(resolvedCmd) ? { shell: true } : {}
+    });
     let log = "";
     child.stdout.on("data", (chunk) => {
       log += chunk;
@@ -2851,7 +2939,7 @@ async function findBrowser(explicit) {
 }
 var ffmpegPath = () => discoverFfmpegSync();
 function toolVersion(command, flag = "-version") {
-  const result = spawnSync2(command, [flag], { encoding: "utf8" });
+  const result = spawnSync(command, [flag], { encoding: "utf8" });
   return result.status === 0 ? result.stdout.split("\n")[0].trim() : void 0;
 }
 function gpuLaunchFlags() {
@@ -3216,8 +3304,8 @@ async function encodeVideo(out, format, transparent, fps, feed, options = {}) {
   await finished;
 }
 function probeVideo(path2) {
-  const probe = (process.env.MOTIONFLUX_FFMPEG_PATH ?? "ffmpeg").replace(/ffmpeg(\.exe)?$/u, "ffprobe$1");
-  const result = spawnSync2(probe, [
+  const probe = ffmpegPath().replace(/ffmpeg(\.exe)?$/u, "ffprobe$1");
+  const result = spawnSync(probe, [
     "-v",
     "error",
     "-count_frames",
@@ -3238,7 +3326,7 @@ function probeVideo(path2) {
 // packages/cli/src/delivery.ts
 import { createHash } from "node:crypto";
 import { mkdir, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname, join as join3, resolve } from "node:path";
+import { dirname as dirname2, join as join3, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 var hash = (data) => createHash("sha256").update(data).digest("hex");
 var sceneHash = (scene) => hash(JSON.stringify(scene));
@@ -3341,7 +3429,7 @@ async function writeDelivery(input) {
     ...previous ? { revision: { previousSceneHash: sceneHash(previous), changes: changesBetween(previous, scene) } } : {},
     files: [...files].map(([path2, data]) => ({ path: path2, bytes: data.length, sha256: hash(data) }))
   };
-  await mkdir(dirname(directory), { recursive: true });
+  await mkdir(dirname2(directory), { recursive: true });
   try {
     await mkdir(directory);
   } catch (error) {
@@ -3351,7 +3439,7 @@ async function writeDelivery(input) {
   try {
     for (const [path2, data] of files) {
       const destination = join3(directory, path2);
-      await mkdir(dirname(destination), { recursive: true });
+      await mkdir(dirname2(destination), { recursive: true });
       await writeFile2(destination, data);
     }
     await writeFile2(join3(directory, "delivery.json"), `${JSON.stringify(report, null, 2)}
@@ -3482,9 +3570,46 @@ function videoBreakdownPlan(breakdown, options) {
 }
 
 // packages/cli/src/video-inspect.ts
-import { spawnSync as spawnSync3 } from "node:child_process";
-import { mkdir as mkdir2, stat, writeFile as writeFile3 } from "node:fs/promises";
-import { basename, join as join4, relative, resolve as resolve2 } from "node:path";
+import { spawn as spawn3, spawnSync as spawnSync2 } from "node:child_process";
+import { mkdir as mkdir2, mkdtemp as mkdtemp2, readFile, rm as rm3, stat, writeFile as writeFile3 } from "node:fs/promises";
+import { tmpdir as tmpdir2 } from "node:os";
+import { basename, dirname as dirname3, extname as extname2, join as join4, relative, resolve as resolve2 } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// packages/renderer-browser/src/breakdown.ts
+var unitOf = (plan) => plan.width / 640;
+var header = 46;
+var blockHeight = 22;
+var laneGap = 4;
+var trackGap = 12;
+var footer = 18;
+function layout(plan) {
+  let top = header;
+  const tracks = plan.tracks.map((track) => {
+    const ends = [];
+    const blocks = [...track.blocks].sort((a, b) => a.from - b.from || a.to - b.to).map((block) => {
+      let lane = ends.findIndex((end) => end <= block.from);
+      if (lane < 0) lane = ends.length;
+      ends[lane] = block.to;
+      return { ...block, lane };
+    });
+    const height = Math.max(1, ends.length) * (blockHeight + laneGap) - laneGap;
+    const result = { track, blocks, top, height };
+    top += height + trackGap;
+    return result;
+  });
+  return { tracks, height: top + footer };
+}
+function panelHeight(plan) {
+  return Math.ceil(layout(plan).height * unitOf(plan));
+}
+function breakdownSize(plan, scene) {
+  const sceneHeight = Math.round(scene.height * plan.width / scene.width);
+  const height = sceneHeight + panelHeight(plan);
+  return { width: plan.width + plan.width % 2, height: height + height % 2, sceneHeight };
+}
+
+// packages/cli/src/video-inspect.ts
 function parseFrameRate(raw) {
   if (!raw) return 30;
   const parts = raw.split("/").map(Number);
@@ -3518,7 +3643,7 @@ async function inspectReferenceVideo(videoPath, options) {
     throw new Error("FFMPEG_MISSING: ffmpeg was not found. Run `node scripts/motion.mjs setup --target ffmpeg --apply` or set MOTIONFLUX_FFMPEG_PATH.");
   }
   const ffprobe = ffmpeg.replace(/ffmpeg(\.exe)?$/u, "ffprobe$1");
-  const probed = spawnSync3(
+  const probed = spawnSync2(
     ffprobe,
     [
       "-v",
@@ -3547,7 +3672,7 @@ async function inspectReferenceVideo(videoPath, options) {
   const fps = parseFrameRate(stream.avg_frame_rate || stream.r_frame_rate);
   const codec = stream.codec_name ?? "unknown";
   const threshold = options.threshold ?? 12;
-  const scdetRun = spawnSync3(
+  const scdetRun = spawnSync2(
     ffmpeg,
     ["-hide_banner", "-i", absVideo, "-vf", `scdet=s=1:t=${threshold}`, "-an", "-f", "null", "-"],
     { encoding: "utf8" }
@@ -3575,7 +3700,7 @@ ${scdetRun.stderr ?? ""}`);
   const rows = Math.ceil(totalTiles / cols);
   const sampleFps = Math.max(0.2, totalTiles / Math.max(0.5, durationSeconds));
   const contactSheet = join4(outDir, "source-sheet.png");
-  const sheetRun = spawnSync3(
+  const sheetRun = spawnSync2(
     ffmpeg,
     [
       "-y",
@@ -3640,14 +3765,152 @@ ${scdetRun.stderr ?? ""}`);
 `);
   return report;
 }
+async function renderVideoBreakdownFile(file, options) {
+  const breakdown = readVideoBreakdown(JSON.parse(await readFile(file, "utf8")));
+  if (options.title) breakdown.title = options.title;
+  const format = extname2(options.outPath ?? "").slice(1).toLowerCase();
+  if (!options.outPath || !["gif", "mp4", "webm"].includes(format)) {
+    throw new Error("USAGE: breakdown writes --out <file>.gif, .mp4 or .webm.");
+  }
+  const fps = options.fps ?? (format === "gif" ? 25 : 30);
+  if (!(fps >= 1 && fps <= 60)) throw new Error("USAGE: --fps must be 1\u201360.");
+  if (format === "gif" && !Number.isInteger(100 / fps)) {
+    throw new Error("USAGE: GIF frame delays are whole hundredths of a second; use --fps 10, 20, 25 or 50.");
+  }
+  if (!toolVersion(ffmpegPath())) {
+    throw new Error("FFMPEG_MISSING: ffmpeg was not found. Install it or set MOTIONFLUX_FFMPEG_PATH.");
+  }
+  const video = resolve2(dirname3(file), breakdown.source.video);
+  await stat(video).catch(() => {
+    throw new Error(`SOURCE_MISSING: ${video} does not exist. source.video is relative to the breakdown file.`);
+  });
+  const probe = ffmpegPath().replace(/ffmpeg(\.exe)?$/u, "ffprobe$1");
+  const probed = spawnSync2(
+    probe,
+    ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", video],
+    { encoding: "utf8" }
+  );
+  if (probed.status !== 0) throw new Error(`SOURCE_UNREADABLE: ffprobe could not read ${video}.`);
+  const meta = JSON.parse(probed.stdout);
+  const source = meta.streams[0];
+  const length = Number(meta.format.duration);
+  if (!source) throw new Error(`SOURCE_UNREADABLE: ${video} has no video stream.`);
+  if (breakdown.source.to > length + 0.05) {
+    throw new Error(`USAGE: source.to ${breakdown.source.to} s is past the end of the video (${length.toFixed(2)} s).`);
+  }
+  const even = (value) => Math.round(value / 2) * 2;
+  const width = even(options.width ?? Math.min(format === "gif" ? 640 : 960, source.width));
+  if (width < 160 || width > 3840) throw new Error("USAGE: --width must be 160\u20133840 px.");
+  const pictureHeight = even(source.height * width / source.width);
+  const seconds2 = breakdown.source.to - breakdown.source.from;
+  const count = Math.max(1, Math.floor(seconds2 * fps + 1e-9));
+  const plan = videoBreakdownPlan(breakdown, { width, fps, frames: count });
+  const panel = panelHeight(plan) + panelHeight(plan) % 2;
+  const browser = await findBrowser(options.browser);
+  if (!browser) {
+    throw new Error(
+      "BROWSER_MISSING: breakdown draws the timeline in a Chrome, Chromium or Edge you already have. None was found; pass --browser <path> or set MOTIONFLUX_BROWSER_PATH."
+    );
+  }
+  const resRoot = options.resourceRoot ?? join4(dirname3(fileURLToPath(import.meta.url)), "resources");
+  const work = await mkdtemp2(join4(tmpdir2(), "motionflux-breakdown-"));
+  const out = resolve2(options.outPath);
+  try {
+    const script = await readFile(join4(resRoot, "breakdown-panel.js"), "utf8");
+    const page = join4(work, "panel.html");
+    await writeFile3(
+      page,
+      `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#0f1114"><canvas></canvas><script id="plan-data" type="application/json">${JSON.stringify(plan).replace(/</gu, "\\u003c")}</script><script>${script.replace(/<\/script/giu, "<\\/script")}</script>`
+    );
+    await mkdir2(join4(work, "panel"));
+    await captureFrames(
+      page,
+      Array.from({ length: count }, (_, i) => i),
+      browser,
+      false,
+      (frame, png) => writeFile3(join4(work, "panel", `${String(frame).padStart(6, "0")}.png`), png)
+    );
+    await mkdir2(dirname3(out), { recursive: true });
+    const stack = `[0:v]fps=${fps},scale=${width}:${pictureHeight}:flags=lanczos,setsar=1[clip];[clip][1:v]vstack=inputs=2`;
+    const encode = format === "gif" ? ["-filter_complex", `${stack},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`, "-loop", "0"] : format === "mp4" ? ["-filter_complex", `${stack},format=yuv420p`, "-c:v", "libx264", "-crf", "18", "-movflags", "+faststart"] : ["-filter_complex", `${stack},format=yuv420p`, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "28"];
+    const result = await new Promise((done) => {
+      const child = spawn3(
+        ffmpegPath(),
+        [
+          "-y",
+          "-v",
+          "error",
+          "-ss",
+          String(breakdown.source.from),
+          "-t",
+          String(seconds2),
+          "-i",
+          video,
+          "-framerate",
+          String(fps),
+          "-i",
+          join4(work, "panel", "%06d.png"),
+          ...encode,
+          "-an",
+          "-frames:v",
+          String(count),
+          out
+        ],
+        { stdio: ["ignore", "ignore", "pipe"] }
+      );
+      let log = "";
+      child.stderr.on("data", (chunk) => {
+        log += chunk;
+      });
+      child.once("close", (code) => done({ code, log }));
+    });
+    if (result.code !== 0) {
+      throw new Error(`ENCODE_FAILED: ffmpeg exited with code ${result.code}. ${result.log.trim().split("\n").slice(-3).join(" ")}`);
+    }
+  } finally {
+    await rm3(work, { recursive: true, force: true });
+  }
+  const written = probeVideo(out);
+  const height = pictureHeight + panel;
+  return {
+    path: out,
+    type: format === "gif" ? "image/gif" : `video/${format}`,
+    bytes: (await stat(out)).size,
+    fps,
+    source: { video, from: breakdown.source.from, to: breakdown.source.to, width: source.width, height: source.height },
+    expected: { frames: count, durationSeconds: count / fps, width, height },
+    written: written ?? "ffprobe not available; the file was not read back",
+    verified: Boolean(
+      written && written.frames === count && written.width === width && written.height === height && Math.abs(written.durationSeconds - count / fps) <= 1 / fps + 0.01
+    ),
+    tracks: plan.tracks.map((track) => ({
+      atom: track.symbol,
+      name: track.name,
+      seconds: track.blocks.map(({ from, to }) => [
+        Math.round((breakdown.source.from + from / fps) * 100) / 100,
+        Math.round((breakdown.source.from + to / fps) * 100) / 100
+      ]),
+      blocks: track.blocks.map(({ name, from, to }) => ({
+        name,
+        seconds: [
+          Math.round((breakdown.source.from + from / fps) * 100) / 100,
+          Math.round((breakdown.source.from + to / fps) * 100) / 100
+        ]
+      }))
+    })),
+    audio: false,
+    videoDelivered: true,
+    browser
+  };
+}
 
 // packages/cli/src/mcp.ts
-import { mkdir as mkdir6, mkdtemp as mkdtemp3, readFile as readFile3, rm as rm4, stat as stat5, writeFile as writeFile7 } from "node:fs/promises";
-import { tmpdir as tmpdir3 } from "node:os";
-import { dirname as dirname5, join as join9, resolve as resolve8 } from "node:path";
+import { mkdir as mkdir6, mkdtemp as mkdtemp4, readFile as readFile4, rm as rm5, stat as stat5, writeFile as writeFile7 } from "node:fs/promises";
+import { tmpdir as tmpdir4 } from "node:os";
+import { dirname as dirname7, join as join9, resolve as resolve8 } from "node:path";
 
 // packages/stage/src/audio.ts
-import { resolve as resolve3, dirname as dirname2 } from "node:path";
+import { resolve as resolve3, dirname as dirname4 } from "node:path";
 import { access as access2 } from "node:fs/promises";
 var SFX_KINDS = [
   "whoosh",
@@ -3895,7 +4158,7 @@ async function buildAudioMuxPlan(cues, entryHtmlPath, sfxWavPath, durationSec, f
     labels.push("[a_sfx]");
     nextInput++;
   }
-  const baseDir = dirname2(resolve3(entryHtmlPath));
+  const baseDir = dirname4(resolve3(entryHtmlPath));
   for (let i = 0; i < fileCues.length; i++) {
     const cue = fileCues[i];
     const filePath = resolve3(baseDir, cue.src);
@@ -3948,7 +4211,7 @@ async function buildAudioMuxPlan(cues, entryHtmlPath, sfxWavPath, durationSec, f
 import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
 import { stat as stat2 } from "node:fs/promises";
-import { extname, join as join5, normalize, resolve as resolve4, sep } from "node:path";
+import { extname as extname3, join as join5, normalize, resolve as resolve4, sep } from "node:path";
 var MIME = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
@@ -3976,6 +4239,8 @@ var MIME = {
   ".ogg": "audio/ogg",
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
+  ".bin": "application/octet-stream",
+  ".hdr": "application/octet-stream",
   ".wasm": "application/wasm"
 };
 function safeJoin(root, relPath) {
@@ -4015,7 +4280,7 @@ async function resolveStageResource(rawUrlOrPath, projectDir, motionfluxRoot2) {
   if (!info || !info.isFile()) {
     return { status: 404, contentType: "text/plain; charset=utf-8", bodyText: `Not found: ${pathname}` };
   }
-  const contentType = MIME[extname(filePath).toLowerCase()] ?? "application/octet-stream";
+  const contentType = MIME[extname3(filePath).toLowerCase()] ?? "application/octet-stream";
   return { status: 200, contentType, filePath, size: info.size };
 }
 async function startStageServer(projectDir, options = {}) {
@@ -4081,10 +4346,10 @@ async function startStageServer(projectDir, options = {}) {
 }
 
 // packages/stage/src/capture.ts
-import { spawn as spawn3, spawnSync as spawnSync4 } from "node:child_process";
-import { mkdir as mkdir3, mkdtemp as mkdtemp2, readFile, rm as rm3, stat as stat3, writeFile as writeFile4 } from "node:fs/promises";
-import { tmpdir as tmpdir2 } from "node:os";
-import { basename as basename2, dirname as dirname3, extname as extname2, join as join6, resolve as resolve5 } from "node:path";
+import { spawn as spawn4, spawnSync as spawnSync3 } from "node:child_process";
+import { mkdir as mkdir3, mkdtemp as mkdtemp3, readFile as readFile2, rm as rm4, stat as stat3, writeFile as writeFile4 } from "node:fs/promises";
+import { tmpdir as tmpdir3 } from "node:os";
+import { basename as basename2, dirname as dirname5, extname as extname4, join as join6, resolve as resolve5 } from "node:path";
 import { pathToFileURL as pathToFileURL2 } from "node:url";
 function selectDefaultAuditFrames(meta) {
   const maxFrame = Math.max(0, meta.durationFrames - 1);
@@ -4108,7 +4373,7 @@ function selectDefaultAuditFrames(meta) {
 }
 async function openStagePage(entryHtmlPath, options) {
   const absEntry = resolve5(entryHtmlPath);
-  const projectDir = dirname3(absEntry);
+  const projectDir = dirname5(absEntry);
   const entryName = basename2(absEntry);
   const cdp = await launchCdpBrowser(options.browser);
   const scale = options.scale ?? 1;
@@ -4159,7 +4424,7 @@ async function openStagePage(entryHtmlPath, options) {
             );
             return;
           }
-          const bytes = await readFile(resolved.filePath);
+          const bytes = await readFile2(resolved.filePath);
           await cdp.send(
             "Fetch.fulfillRequest",
             {
@@ -4290,7 +4555,7 @@ async function renderContactSheetPng(browser, tiles, meta) {
     img{display:block;object-fit:contain;background:#000}
   </style><div class="grid">${cardsHtml}</div>`;
   const cdp = await launchCdpBrowser(browser);
-  const work = await mkdtemp2(join6(tmpdir2(), "motionflux-contact-"));
+  const work = await mkdtemp3(join6(tmpdir3(), "motionflux-contact-"));
   try {
     const file = join6(work, "sheet.html");
     await writeFile4(file, html);
@@ -4319,7 +4584,7 @@ async function renderContactSheetPng(browser, tiles, meta) {
     return Buffer.from(res.data, "base64");
   } finally {
     await cdp.close();
-    await rm3(work, { recursive: true, force: true });
+    await rm4(work, { recursive: true, force: true });
   }
 }
 async function auditStage(entryHtmlPath, options = {}) {
@@ -4354,7 +4619,7 @@ async function auditStage(entryHtmlPath, options = {}) {
     if (options.contactSheetOut && tiles.length > 0) {
       const sheetPng = await renderContactSheetPng(browser, tiles, page.meta);
       contactSheetPath = resolve5(options.contactSheetOut);
-      await mkdir3(dirname3(contactSheetPath), { recursive: true });
+      await mkdir3(dirname5(contactSheetPath), { recursive: true });
       await writeFile4(contactSheetPath, sheetPng);
     }
     const allIssues = results.flatMap((r) => r.issues);
@@ -4422,7 +4687,7 @@ async function captureStageFrames(entryHtmlPath, options) {
 }
 function probeStageVideo(path2) {
   const probe = ffmpegPath().replace(/ffmpeg(\.exe)?$/u, "ffprobe$1");
-  const result = spawnSync4(
+  const result = spawnSync3(
     probe,
     [
       "-v",
@@ -4456,7 +4721,7 @@ function probeStageVideo(path2) {
   };
 }
 async function renderStageVideo(entryHtmlPath, options) {
-  const format = extname2(options.outPath).slice(1).toLowerCase();
+  const format = extname4(options.outPath).slice(1).toLowerCase();
   if (!(format in videoFormats) || format === "gif") {
     throw new Error("USAGE: render picks the format from --out: .mp4 (H.264), .mov (ProRes 4444) or .webm (VP9).");
   }
@@ -4482,7 +4747,7 @@ async function renderStageVideo(entryHtmlPath, options) {
     transparent,
     scale
   });
-  const work = await mkdtemp2(join6(tmpdir2(), "motionflux-stage-audio-"));
+  const work = await mkdtemp3(join6(tmpdir3(), "motionflux-stage-audio-"));
   try {
     const width = Math.round(page.meta.width * scale);
     const height = Math.round(page.meta.height * scale);
@@ -4511,7 +4776,7 @@ async function renderStageVideo(entryHtmlPath, options) {
     }
     const audioPlan = cues.length > 0 ? await buildAudioMuxPlan(cues, entryHtmlPath, sfxWavPath, durationSec, page.meta.fps) : void 0;
     const out = resolve5(options.outPath);
-    await mkdir3(dirname3(out), { recursive: true });
+    await mkdir3(dirname5(out), { recursive: true });
     const audioCodecArgs = !audioPlan ? ["-an"] : format === "webm" ? ["-c:a", "libopus", "-b:a", options.quality === "cinema" ? "224k" : "160k"] : format === "mov" ? ["-c:a", "pcm_s16le"] : ["-c:a", "aac", "-b:a", options.quality === "cinema" ? "256k" : "192k"];
     const ffmpegArgs = [
       "-y",
@@ -4531,7 +4796,7 @@ async function renderStageVideo(entryHtmlPath, options) {
       String(page.meta.durationFrames),
       out
     ];
-    const child = spawn3(ffmpegPath(), ffmpegArgs, { stdio: ["pipe", "ignore", "pipe"] });
+    const child = spawn4(ffmpegPath(), ffmpegArgs, { stdio: ["pipe", "ignore", "pipe"] });
     let log = "";
     child.stderr.on("data", (chunk) => {
       log += chunk;
@@ -4597,13 +4862,13 @@ async function renderStageVideo(entryHtmlPath, options) {
     };
   } finally {
     await page.close();
-    await rm3(work, { recursive: true, force: true });
+    await rm4(work, { recursive: true, force: true });
   }
 }
 
 // packages/stage/src/motion-md.ts
-import { cp, mkdir as mkdir4, readFile as readFile2, writeFile as writeFile5 } from "node:fs/promises";
-import { dirname as dirname4, join as join7, resolve as resolve6 } from "node:path";
+import { cp, mkdir as mkdir4, readFile as readFile3, writeFile as writeFile5 } from "node:fs/promises";
+import { dirname as dirname6, join as join7, resolve as resolve6 } from "node:path";
 
 // packages/stage/src/runtime.ts
 var TRANSITION_KINDS = [
@@ -4897,22 +5162,8 @@ function parseMotionMd(markdown, overrides = {}) {
       });
     }
     const layout2 = MOTION_LAYOUTS.includes(rawLayout) ? rawLayout : "hero";
-    const rawRig = getOne("rig")?.toLowerCase();
-    let rig;
-    if (rawRig !== void 0) {
-      if (rawRig === "watch" || rawRig === "hardware" || rawRig === "optics") {
-        rig = rawRig;
-      } else {
-        diagnostics.push({
-          severity: "error",
-          code: "INVALID_RIG",
-          sceneId,
-          message: `Scene "${sceneId}" has unknown 3D rig "${rawRig}". Valid rigs: watch, hardware, optics.`
-        });
-      }
-    } else if (layout2 === "studio-3d") {
-      rig = "watch";
-    }
+    const modelRaw = getOne("model");
+    const model = modelRaw && modelRaw.toLowerCase() !== "none" ? modelRaw : void 0;
     let transitionIn;
     const transRaw = getOne("transition");
     if (transRaw && transRaw.toLowerCase() !== "cut" && transRaw.toLowerCase() !== "none") {
@@ -5025,7 +5276,7 @@ function parseMotionMd(markdown, overrides = {}) {
       durationFrames,
       durationSec,
       layout: layout2,
-      ...rig ? { rig } : {},
+      ...model ? { model } : {},
       ...transitionIn ? { transitionIn } : {},
       ...cameraRaw ? { camera: cameraRaw } : {},
       cameraSpec,
@@ -5044,7 +5295,7 @@ function parseMotionMd(markdown, overrides = {}) {
   if (errors.length > 0) {
     throw new MotionMdValidationError(diagnostics);
   }
-  const usesStudio3D = scenes.some((s) => s.layout === "studio-3d" || Boolean(s.rig));
+  const usesStudio3D = scenes.some((s) => s.layout === "studio-3d" || Boolean(s.model));
   return {
     specVersion: "motion-md-1",
     title,
@@ -5112,7 +5363,7 @@ function renderSceneMarkup(scene) {
   if (scene.layout === "feature-grid") {
     const cards = (scene.items.length > 0 ? scene.items : [
       { title: "HTML / CSS / SVG Stage", detail: "Modern typography, flexbox/grid, and deterministic seeking." },
-      { title: "Physical 3D Studio", detail: "Involute CAD mechanics, brushed metals, and AR sapphire optics." },
+      { title: "3D Stage & glTF", detail: "Optional Three.js studio lighting and .glb/.gltf model loading." },
       { title: "Automated Visual Audit", detail: "WCAG contrast, clipping, overflow, and collision checks." }
     ]).slice(0, 4).map(
       (it, i) => `<div class="mf-feature-card" data-mf-stagger="${i}" data-mf-id="${id4}-feat-${i}" data-mf-no-overlap>
@@ -5176,7 +5427,6 @@ function compileMotionMdToHtml(doc, options = {}) {
   const uiScale = Number(Math.min(1, Math.min(doc.width, doc.height) / 700).toFixed(4));
   const rigX = isVerticalLayout ? 0 : 0.56;
   const rigY = isVerticalLayout ? 0.34 : -0.02;
-  const opticsY = isVerticalLayout ? 0.36 : 0.04;
   const minStudioDist = isVerticalLayout ? 3.25 : 2.6;
   const defaultStudioDist = isVerticalLayout ? 3.35 : 2.75;
   const palette = doc.theme === "ivory" ? {
@@ -5221,7 +5471,7 @@ function compileMotionMdToHtml(doc, options = {}) {
   const sceneDriverData = doc.scenes.map((s) => ({
     id: s.id,
     layout: s.layout,
-    rig: s.rig ?? null,
+    model: s.model ?? null,
     cameraSpec: s.cameraSpec
   }));
   const studioScriptBlock = doc.usesStudio3D ? `
@@ -5230,11 +5480,7 @@ function compileMotionMdToHtml(doc, options = {}) {
       RoundedBoxGeometry,
       createStudioRig,
       createStudioBackdrop,
-      createInvoluteGearGeometry,
-      createSpiralSpringGeometry,
-      createKnurledCylinderGeometry,
-      createIrisBladeGeometry,
-      createOpticalLensGeometry,
+      loadModel,
     } from '${studioImport}';
 
     const studioCanvas = document.getElementById('mf-studio-canvas');
@@ -5246,176 +5492,80 @@ function compileMotionMdToHtml(doc, options = {}) {
       seed: 42,
       accentColor: parseInt('${doc.accent.slice(1)}', 16),
     });
-    studio.bloomPass.strength = 0.18;
-    studio.bloomPass.threshold = 0.94;
     const backdrop = createStudioBackdrop({ y: -0.68, radius: 9.5 });
     studio.scene.add(backdrop.mesh);
 
-    const rigGroups = {
-      watch: new THREE.Group(),
-      hardware: new THREE.Group(),
-      optics: new THREE.Group(),
+    const buildPlaceholder = () => {
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(
+        new RoundedBoxGeometry(1.36, 0.08, 1.04, 4, 0.025),
+        studio.materials.anodizedDark,
+      );
+      base.position.y = -0.34;
+      base.receiveShadow = true;
+      base.castShadow = true;
+      const body = new THREE.Mesh(
+        new RoundedBoxGeometry(0.92, 0.58, 0.92, 4, 0.06),
+        studio.materials.brushedMetal,
+      );
+      body.position.y = 0.02;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      g.add(base, body);
+      return { group: g, body };
     };
-    studio.scene.add(rigGroups.watch, rigGroups.hardware, rigGroups.optics);
 
-    // 1. Watch Calibre Rig (exact involute gear mesh d = R1 + R2, ruby jewels, titanium bridge & hairspring)
-    const basePlate = new THREE.Mesh(new RoundedBoxGeometry(1.58, 0.08, 1.24, 4, 0.025), studio.materials.obsidian);
-    basePlate.position.y = -0.12;
-    basePlate.receiveShadow = true;
-    const mainWheel = new THREE.Mesh(
-      createInvoluteGearGeometry({ teeth: 60, pitchRadius: 0.44, spokes: 5, thickness: 0.045 }),
-      studio.materials.roseGold,
-    );
-    mainWheel.position.set(-0.14, 0, 0);
-    mainWheel.castShadow = true;
-    const pinion = new THREE.Mesh(
-      createInvoluteGearGeometry({ teeth: 30, pitchRadius: 0.22, spokes: 0, thickness: 0.058 }),
-      studio.materials.brushedSteel,
-    );
-    pinion.position.set(-0.14 + 0.44 + 0.22, 0.008, 0);
-    pinion.castShadow = true;
-    const jewelMain = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.068, 32), studio.materials.rubyJewel);
-    jewelMain.position.set(-0.14, 0.036, 0);
-    const jewelPin = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.068, 32), studio.materials.rubyJewel);
-    jewelPin.position.set(0.52, 0.038, 0);
-    const screwL = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.095, 24), studio.materials.bluedSteel);
-    screwL.position.set(-0.38, 0.06, -0.18);
-    const screwR = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.095, 24), studio.materials.bluedSteel);
-    screwR.position.set(0.62, 0.06, 0.16);
-    const hairspring = new THREE.Mesh(
-      createSpiralSpringGeometry({ turns: 5.5, innerRadius: 0.045, outerRadius: 0.19, height: 0.018 }),
-      studio.materials.bluedSteel,
-    );
-    hairspring.position.set(-0.46, 0.055, 0.28);
-    const bridge = new THREE.Mesh(new RoundedBoxGeometry(1.12, 0.032, 0.19, 3, 0.01), studio.materials.titanium);
-    bridge.position.set(0.12, 0.078, -0.01);
-    bridge.rotation.y = -0.32;
-    bridge.castShadow = true;
-    rigGroups.watch.add(basePlate, mainWheel, pinion, jewelMain, jewelPin, screwL, screwR, hairspring, bridge);
-    rigGroups.watch.position.set(${rigX}, ${rigY}, 0);
-    rigGroups.watch.rotation.set(0.28, -0.22, 0.04);
-
-    // 2. CNC Industrial Hardware Rig (anodized deck, 72-flute knurled encoder & damped keycaps)
-    const deck = new THREE.Mesh(new RoundedBoxGeometry(1.56, 0.16, 1.12, 4, 0.04), studio.materials.obsidian);
-    deck.position.y = -0.16;
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.055, 48), studio.materials.roseGold);
-    collar.position.set(0.28, -0.05, -0.12);
-    const encoder = new THREE.Mesh(
-      createKnurledCylinderGeometry({ radius: 0.27, height: 0.25, grooves: 72 }),
-      studio.materials.titanium,
-    );
-    encoder.position.set(0.28, 0.08, -0.12);
-    encoder.castShadow = true;
-    const keycaps = [0, 1, 2].map((k) => {
-      const cap = new THREE.Mesh(
-        new RoundedBoxGeometry(0.29, 0.11, 0.29, 4, 0.028),
-        k === 0 ? studio.materials.vermilionLacquer : studio.materials.brushedSteel,
-      );
-      cap.position.set(-0.44 + k * 0.35, -0.03, 0.22);
-      cap.castShadow = true;
-      rigGroups.hardware.add(cap);
-      return cap;
-    });
-    rigGroups.hardware.add(deck, collar, encoder);
-    rigGroups.hardware.position.set(${rigX}, ${rigY}, 0);
-    rigGroups.hardware.rotation.set(0.24, -0.2, 0);
-
-    // 3. Hollow Machined Cinema Optical Iris & AR Meniscus Lens Rig
-    const barrelShape = new THREE.Shape();
-    const outerTeeth = 72;
-    for (let i = 0; i <= outerTeeth * 2; i++) {
-      const a = (i / (outerTeeth * 2)) * Math.PI * 2;
-      const r = i % 2 === 0 ? 0.62 : 0.595;
-      if (i === 0) barrelShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      else barrelShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    const sceneSubjects = new Map();
+    for (const d of ${JSON.stringify(sceneDriverData.filter((s) => s.layout === "studio-3d" || s.model))}) {
+      const group = new THREE.Group();
+      group.position.set(${rigX}, ${rigY}, 0);
+      group.visible = false;
+      studio.scene.add(group);
+      let loaded = null;
+      let placeholder = null;
+      if (d.model) {
+        try {
+          loaded = await loadModel(d.model, { targetSize: 1.5, align: 'center' });
+          group.add(loaded.group);
+        } catch {
+          placeholder = buildPlaceholder();
+          group.add(placeholder.group);
+        }
+      } else {
+        // Default neutral geometric placeholder; specify '- model: ./asset.glb' in Motion.md or replace with custom Three.js meshes.
+        placeholder = buildPlaceholder();
+        group.add(placeholder.group);
+      }
+      sceneSubjects.set(d.id, { group, loaded, placeholder });
     }
-    const boreHole = new THREE.Path();
-    boreHole.absarc(0, 0, 0.43, 0, Math.PI * 2, true);
-    barrelShape.holes.push(boreHole);
-    const barrelGeo = new THREE.ExtrudeGeometry(barrelShape, {
-      depth: 0.22,
-      bevelEnabled: true,
-      bevelThickness: 0.018,
-      bevelSize: 0.014,
-      bevelSegments: 3,
-      curveSegments: 48,
-    });
-    barrelGeo.center();
-    const barrel = new THREE.Mesh(barrelGeo, studio.materials.obsidian);
-    const retainingRing = new THREE.Mesh(new THREE.TorusGeometry(0.445, 0.018, 24, 96), studio.materials.roseGold);
-    retainingRing.position.z = 0.115;
-    const rearMountRing = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.022, 20, 72), studio.materials.brass);
-    rearMountRing.position.z = -0.09;
-    const sensorChamber = new THREE.Mesh(new THREE.CircleGeometry(0.42, 64), studio.materials.titanium);
-    sensorChamber.position.z = -0.11;
-    const irisGroup = new THREE.Group();
-    irisGroup.position.z = 0.02;
-    const bladeCount = 11;
-    const irisBlades = Array.from({ length: bladeCount }, (_, b) => {
-      const pivot = new THREE.Group();
-      const angle = (b / bladeCount) * Math.PI * 2;
-      pivot.position.set(Math.cos(angle) * 0.39, Math.sin(angle) * 0.39, b * 0.0022);
-      pivot.rotation.z = angle + 0.52;
-      const leaf = new THREE.Mesh(
-        createIrisBladeGeometry({ innerRadius: 0.13, outerRadius: 0.39, thickness: 0.008 }),
-        b % 2 === 0 ? studio.materials.brushedSteel : studio.materials.titanium,
-      );
-      leaf.position.set(-0.19, 0, 0);
-      pivot.add(leaf);
-      irisGroup.add(pivot);
-      return { pivot, baseAngle: angle };
-    });
-    const frontLens = new THREE.Mesh(
-      createOpticalLensGeometry({ radius: 0.43, edgeThickness: 0.05, frontSag: 0.09, backSag: -0.025 }),
-      studio.materials.arGlass,
-    );
-    frontLens.rotation.x = Math.PI / 2;
-    frontLens.position.z = 0.12;
-    rigGroups.optics.add(barrel, retainingRing, rearMountRing, sensorChamber, irisGroup, frontLens);
-    rigGroups.optics.position.set(${isVerticalLayout ? 0 : 0.58}, ${opticsY}, 0);
-    rigGroups.optics.rotation.set(-0.44, -0.26, 0.06);
 
     await studio.renderer.compileAsync(studio.scene, studio.camera);
 
-    function updateStudio3D(frame, localProgress, spec, rigName) {
-      const activeRig = rigName || 'watch';
-      rigGroups.watch.visible = activeRig === 'watch';
-      rigGroups.hardware.visible = activeRig === 'hardware';
-      rigGroups.optics.visible = activeRig === 'optics';
-
-      if (activeRig === 'watch') {
-        const omega = frame * 0.014;
-        mainWheel.rotation.y = omega;
-        pinion.rotation.y = -omega * (60 / 30) + Math.PI / 30;
-        const pulse = 1 + Math.sin(frame * 0.22) * 0.035;
-        hairspring.scale.set(pulse, 1, pulse);
-      } else if (activeRig === 'hardware') {
-        encoder.rotation.y = frame * 0.025;
-        keycaps.forEach((cap, idx) => {
-          const trigger = Math.max(0, localProgress * 3 - idx * 0.55);
-          const press = trigger > 0 && trigger < 1 ? Math.sin(trigger * Math.PI) * 0.055 : 0;
-          cap.position.y = -0.03 - press;
-        });
-      } else if (activeRig === 'optics') {
-        const closeAmt = Math.sin(localProgress * Math.PI) * 0.34;
-        irisBlades.forEach(({ pivot, baseAngle }) => {
-          pivot.rotation.z = baseAngle + 0.42 + closeAmt;
-        });
-        barrel.rotation.z = frame * 0.006;
+    function updateStudio3D(frame, localTime, localProgress, spec, sceneId) {
+      for (const [id, entry] of sceneSubjects.entries()) {
+        const active = id === sceneId;
+        entry.group.visible = active;
+        if (!active) continue;
+        if (entry.loaded) {
+          entry.loaded.setTime(localTime);
+        } else if (entry.placeholder) {
+          entry.placeholder.body.rotation.y = localProgress * Math.PI * 0.45;
+        }
       }
 
-      const azDeg = lerp(spec.fromAzimuthDeg, spec.toAzimuthDeg, easeInOutCubic(localProgress));
+      const t = easeInOutCubic(localProgress);
+      const azDeg = lerp(spec.fromAzimuthDeg, spec.toAzimuthDeg, t);
       const az = (azDeg * Math.PI) / 180;
-      const el = ((spec.elevationDeg || 22) * Math.PI) / 180;
-      const dist = Math.max(${minStudioDist}, spec.distance || ${defaultStudioDist});
+      const el = ((spec.elevationDeg || 20) * Math.PI) / 180;
+      const zoomFactor = spec.mode === 'push-in' ? 1 / Math.max(0.5, lerp(spec.zoomFrom, spec.zoomTo, t)) : 1;
+      const dist = Math.max(${minStudioDist}, (spec.distance || ${defaultStudioDist}) * zoomFactor);
+      const panX = spec.mode === 'pan' ? lerp(-0.35, 0.35, t) : 0;
       studio.camera.position.set(
-        Math.sin(az) * Math.cos(el) * dist,
+        panX + Math.sin(az) * Math.cos(el) * dist,
         Math.sin(el) * dist,
         Math.cos(az) * Math.cos(el) * dist,
       );
-      studio.camera.lookAt(0, -0.02, 0);
+      studio.camera.lookAt(panX * 0.4, -0.02, 0);
       studio.render({ frame });
     }
     ` : "";
@@ -5766,9 +5916,9 @@ function compileMotionMdToHtml(doc, options = {}) {
             card.style.transform = \`translate3d(0, \${lerp(36, 0, cs).toFixed(2)}px, 0) scale(\${lerp(0.96, 1, cs).toFixed(4)})\`;
           });
         }
-        ${doc.usesStudio3D ? `if (driver && (driver.layout === 'studio-3d' || driver.rig)) {
+        ${doc.usesStudio3D ? `if (driver && (driver.layout === 'studio-3d' || driver.model)) {
           studioCanvas.style.opacity = '1';
-          updateStudio3D(frame, localProgress, driver.cameraSpec, driver.rig);
+          updateStudio3D(frame, localTime, localProgress, driver.cameraSpec, driver.id);
         } else if (!stage.querySelector('.mf-layout-studio[data-mf-active="true"]')) {
           studioCanvas.style.opacity = '0';
         }` : ""}
@@ -5781,7 +5931,7 @@ function compileMotionMdToHtml(doc, options = {}) {
 }
 async function compileMotionMdProject(mdPath, options) {
   const absMd = resolve6(mdPath);
-  const raw = await readFile2(absMd, "utf8");
+  const raw = await readFile3(absMd, "utf8");
   const doc = parseMotionMd(raw, {
     ...options.aspect !== void 0 ? { aspect: options.aspect } : {},
     ...options.width !== void 0 ? { width: options.width } : {},
@@ -5813,11 +5963,11 @@ async function compileMotionMdProject(mdPath, options) {
   };
 }
 async function saveMotionMdPlan(mdPath, outPath) {
-  const raw = await readFile2(resolve6(mdPath), "utf8");
+  const raw = await readFile3(resolve6(mdPath), "utf8");
   const doc = parseMotionMd(raw);
   if (outPath) {
     const absOut = resolve6(outPath);
-    await mkdir4(dirname4(absOut), { recursive: true });
+    await mkdir4(dirname6(absOut), { recursive: true });
     await writeFile5(absOut, `${JSON.stringify(doc, null, 2)}
 `);
     return { ...doc, planPath: absOut };
@@ -5828,177 +5978,7 @@ async function saveMotionMdPlan(mdPath, outPath) {
 // packages/stage/src/scaffold.ts
 import { cp as cp2, mkdir as mkdir5, stat as stat4, writeFile as writeFile6 } from "node:fs/promises";
 import { join as join8, resolve as resolve7 } from "node:path";
-var STAGE_TEMPLATES = [
-  {
-    id: "default",
-    title: "Minimal Stage Starter",
-    defaultFps: 30,
-    defaultDurationFrames: 150,
-    usesStudio3D: false,
-    summary: "Two-scene HTML/CSS typography & glass card starter with spring motion and procedural SFX."
-  },
-  {
-    id: "saas-launch",
-    title: "SaaS Product Launch Trailer",
-    defaultFps: 60,
-    defaultDurationFrames: 240,
-    usesStudio3D: false,
-    summary: "Three-scene SaaS launch trailer with glass UI window mockup, wipe/zoom transitions, KPI bento, and synced SFX."
-  },
-  {
-    id: "hardware-3d",
-    title: "Physical 3D Hardware & Horology Reveal",
-    defaultFps: 60,
-    defaultDurationFrames: 240,
-    usesStudio3D: true,
-    summary: "WebGL2/Three.js PBR studio showcase (atoms/studio.mjs) with meshed involute gears, optical iris rig, and Swiss HUD."
-  },
-  {
-    id: "data-story",
-    title: "Executive Data Narrative & Telemetry",
-    defaultFps: 60,
-    defaultDurationFrames: 240,
-    usesStudio3D: false,
-    summary: "High-contrast data storytelling with animated SVG telemetry curve, tabular counters, and slide/crossfade transitions."
-  }
-];
-function listStageTemplates() {
-  return STAGE_TEMPLATES;
-}
-function buildMotionMdForTemplate(template, title, width, height, fps, durationFrames) {
-  if (template === "hardware-3d") {
-    const f1 = Math.max(2, Math.min(Math.max(2, durationFrames - 2), Math.round(durationFrames * 0.55)));
-    const f2 = Math.max(2, durationFrames - f1);
-    const trans = Math.max(1, Math.min(Math.max(1, f2 - 1), Math.round(fps * 0.3)));
-    return `---
-title: ${title}
-width: ${width}
-height: ${height}
-fps: ${fps}
-accent: #38bdf8
-theme: obsidian
-quality: cinema
----
-
-## Scene calibre: Precision Calibre
-- duration: ${f1}f
-- layout: studio-3d
-- rig: watch
-- camera: orbit(-16deg -> 16deg, elevation: 24deg, distance: 2.75)
-- sfx: sub-hit@0f, tick@${Math.min(f1 - 1, Math.round(f1 * 0.25))}f, tick@${Math.min(f1 - 1, Math.round(f1 * 0.5))}f, tick@${Math.min(f1 - 1, Math.round(f1 * 0.75))}f
-- badge: CALIBRE MF-01
-- eyebrow: GRADE-5 TITANIUM \xB7 20\xB0 INVOLUTE GEARING
-- headline: ${title}
-- subhead: Physically accurate metal anisotropy, ruby bearings, and zero-varnish PBR lighting.
-- metrics: 28,800 vph | Beat Lock, 0.00 px | Clipping
-
-## Scene optics: Sapphire & Aperture
-- duration: ${f2}f
-- layout: studio-3d
-- rig: optics
-- transition: crossfade ${trans}f
-- camera: orbit(-14deg -> 14deg, elevation: 18deg, distance: 2.7)
-- sfx: shutter@0f, whoosh-soft@4f, chime@${Math.max(1, Math.round(f2 * 0.35))}f
-- badge: AR SAPPHIRE OPTICS
-- eyebrow: 11-BLADE CINEMA IRIS \xB7 CRF 15 MASTER
-- headline: Engineered to the Sub-Millimeter
-- subhead: Multi-coated meniscus glass paired with deterministic 60fps optical post-processing.
-- metrics: 60 FPS | Master Lock, CRF 15 | Slow Preset
-`;
-  }
-  if (template === "saas-launch") {
-    const f1 = Math.max(2, Math.round(durationFrames * 0.34));
-    const f2 = Math.max(2, Math.round(durationFrames * 0.36));
-    const f3 = Math.max(2, durationFrames - f1 - f2);
-    const t2 = Math.max(1, Math.min(Math.max(1, f2 - 1), Math.round(fps * 0.28)));
-    const t3 = Math.max(1, Math.min(Math.max(1, f3 - 1), Math.round(fps * 0.28)));
-    return `---
-title: ${title}
-width: ${width}
-height: ${height}
-fps: ${fps}
-accent: #60a5fa
-theme: slate
-quality: cinema
----
-
-## Scene hook: Launch Hook
-- duration: ${f1}f
-- layout: hero
-- sfx: sub-hit@0f, whoosh-soft@4f, pop-soft@${Math.min(f1 - 1, Math.round(f1 * 0.25))}f
-- badge: RELEASE 2.0
-- eyebrow: DETERMINISTIC PRODUCT VIDEO
-- headline: ${title}
-- subhead: Ship agency-grade product trailers with real HTML/CSS layout, visual audit, and zero API keys.
-
-## Scene workflow: Live Workflow
-- duration: ${f2}f
-- layout: split
-- transition: wipe-left ${t2}f
-- sfx: whoosh@0f, click@${Math.min(f2 - 1, Math.round(f2 * 0.22))}f, pop-soft@${Math.min(f2 - 1, Math.round(f2 * 0.4))}f
-- eyebrow: AUTOMATED VISUAL QA
-- headline: Zero Clipping. Zero Overlap.
-- item: Frame-Exact Seeking | CSS, WAAPI, SVG, video, and WebGL locked to exact frame numbers.
-- item: WCAG Contrast Audit | Catches unreadable text, overflow, and collisions before encoding.
-- code: node scripts/motion.mjs render Motion.md --out launch.mp4 --quality cinema --audit
-
-## Scene impact: Proven Metrics
-- duration: ${f3}f
-- layout: metrics
-- transition: zoom-through ${t3}f
-- sfx: riser@0f, sub-hit@${Math.min(f3 - 1, Math.round(f3 * 0.2))}f, chime@${Math.min(f3 - 1, Math.round(f3 * 0.35))}f
-- eyebrow: PRODUCTION BENCHMARK
-- headline: Built for High-Velocity Teams
-- metrics: 60 FPS | Smooth Master, 100% | Local & Offline, 0 Errors | Audited DOM
-`;
-  }
-  if (template === "data-story") {
-    const f1 = Math.max(2, Math.round(durationFrames * 0.32));
-    const f2 = Math.max(2, Math.round(durationFrames * 0.38));
-    const f3 = Math.max(2, durationFrames - f1 - f2);
-    const t2 = Math.max(1, Math.min(Math.max(1, f2 - 1), Math.round(fps * 0.28)));
-    const t3 = Math.max(1, Math.min(Math.max(1, f3 - 1), Math.round(fps * 0.28)));
-    return `---
-title: ${title}
-width: ${width}
-height: ${height}
-fps: ${fps}
-accent: #34d399
-theme: obsidian
-quality: cinema
----
-
-## Scene thesis: Executive Signal
-- duration: ${f1}f
-- layout: hero
-- sfx: sub-hit@0f, pop-soft@10f
-- eyebrow: Q4 TELEMETRY BRIEF
-- headline: ${title}
-- subhead: Latency dropped 64% while throughput scaled across every regional edge cluster.
-
-## Scene curve: Telemetry Breakdown
-- duration: ${f2}f
-- layout: metrics
-- transition: slide-left ${t2}f
-- sfx: whoosh-soft@0f, tick@${Math.min(f2 - 1, Math.round(f2 * 0.2))}f, tick@${Math.min(f2 - 1, Math.round(f2 * 0.4))}f
-- eyebrow: KEY INDICATORS
-- headline: Compounding Efficiency Gains
-- metrics: -64% | P99 Latency, 4.8x | Render Throughput, 99.99% | Frame Fidelity
-
-## Scene summary: Strategic Takeaway
-- duration: ${f3}f
-- layout: feature-grid
-- transition: crossfade ${t3}f
-- sfx: whoosh@0f, chime@${Math.min(f3 - 1, Math.round(f3 * 0.3))}f
-- eyebrow: ARCHITECTURE DRIVERS
-- headline: Three Pillars Behind the Curve
-- item: Deterministic Timeline | Eliminates flaky wall-clock jitter.
-- item: Pre-Render DOM Audit | Catches layout regressions automatically.
-- item: Master Encoding | H.264 CRF 15 slow & ProRes 4444 output.
-`;
-  }
-  const mid = Math.max(1, Math.round(durationFrames * 0.55));
-  const rest = Math.max(1, durationFrames - mid);
+function buildBlankMotionMd(title, width, height, fps, durationFrames, threeD) {
   return `---
 title: ${title}
 width: ${width}
@@ -6009,32 +5989,121 @@ theme: obsidian
 quality: cinema
 ---
 
-## Scene intro: Opening
-- duration: ${mid}f
-- layout: hero
-- sfx: whoosh-soft@4f, pop-soft@12f
-- eyebrow: MOTIONFLUX STAGE
-- headline: ${title}
-- subhead: HTML / CSS / SVG / WebGL deterministic video stage.
-
-## Scene detail: Highlights
-- duration: ${rest}f
-- layout: feature-grid
-- transition: crossfade ${Math.max(2, Math.min(12, Math.floor(rest * 0.3)))}f
-- sfx: whoosh@0f, chime@8f
-- eyebrow: STAGE CAPABILITIES
-- headline: Modern Layout \xB7 Physics \xB7 Visual Audit
-- item: Browser Engine | Flexbox, Grid, SVG, and Three.js PBR studio.
-- item: Visual Audit | Automatic overflow, overlap, and WCAG contrast checks.
+## Scene main: Main
+- duration: ${durationFrames}f
+- layout: ${threeD ? "studio-3d" : "hero"}
+${threeD ? "- camera: orbit(-18deg -> 18deg, elevation: 20deg, distance: 2.8)\n" : ""}- headline: ${title}
 `;
 }
-function buildDataStoryHtml(title, width, height, fps, durationFrames, runtimeImport) {
-  const f1 = Math.max(15, Math.round(durationFrames * 0.32));
-  const f2 = Math.max(15, Math.round(durationFrames * 0.38));
-  const f3 = Math.max(15, durationFrames - f1 - f2);
-  const t2 = Math.max(4, Math.min(Math.floor(f2 * 0.3), Math.round(fps * 0.28)));
-  const t3 = Math.max(4, Math.min(Math.floor(f3 * 0.3), Math.round(fps * 0.28)));
+function buildBlankHtml(title, width, height, fps, durationFrames, runtimeImport, threeD) {
   const safeTitle = title.replace(/</gu, "&lt;");
+  if (threeD) {
+    return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeTitle}</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    #stage {
+      background: #06080c;
+      color: #f8fafc;
+    }
+    #studio-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      pointer-events: none;
+    }
+    .scene {
+      position: absolute;
+      inset: 0;
+      padding: 6.5% 7.5%;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: flex-start;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .scene[data-mf-active="true"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(32px, 3.6vw, 64px);
+      line-height: 1.1;
+      letter-spacing: -0.025em;
+      font-weight: 720;
+      color: #f8fafc;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage" data-mf-stage>
+    <canvas id="studio-canvas" width="${width}" height="${height}" data-mf-allow-bleed></canvas>
+    <section class="scene" data-mf-scene="main">
+      <h1 id="stage-title" data-mf-id="stage-title">${safeTitle}</h1>
+    </section>
+  </div>
+
+  <script type="module">
+    import { createStage, clamp, lerp, spring } from '${runtimeImport}';
+    import { THREE, RoundedBoxGeometry, createStudioRig, createStudioBackdrop, loadModel } from '/__motionflux/atoms/studio.mjs';
+
+    const canvas = document.getElementById('studio-canvas');
+    const titleEl = document.getElementById('stage-title');
+    const studio = createStudioRig({ canvas, width: ${width}, height: ${height}, shadowBounds: 2.8 });
+    studio.scene.add(createStudioBackdrop({ y: -0.68, radius: 9 }).mesh);
+
+    // Replace with your own Three.js mesh hierarchy or load an external .glb / .gltf model:
+    // const asset = await loadModel('./model.glb', { targetSize: 1.5, align: 'center' });
+    // studio.scene.add(asset.group);
+    const placeholder = new THREE.Mesh(
+      new RoundedBoxGeometry(0.95, 0.62, 0.95, 4, 0.06),
+      studio.materials.brushedMetal,
+    );
+    placeholder.position.y = -0.04;
+    placeholder.castShadow = true;
+    placeholder.receiveShadow = true;
+    studio.scene.add(placeholder);
+    await studio.renderer.compileAsync(studio.scene, studio.camera);
+
+    createStage({
+      width: ${width},
+      height: ${height},
+      fps: ${fps},
+      durationFrames: ${durationFrames},
+      scenes: [{ id: 'main', label: 'Main', startFrame: 0, endFrame: ${durationFrames} }],
+      audio: [],
+      onFrame({ frame, localTime, localProgress }) {
+        const s = spring(localTime, { stiffness: 170, damping: 20 });
+        titleEl.style.opacity = String(clamp(s * 1.4));
+        titleEl.style.transform = \`translate3d(0, \${lerp(28, 0, s).toFixed(2)}px, 0)\`;
+
+        placeholder.rotation.y = localProgress * Math.PI * 0.4;
+        const az = lerp(-0.32, 0.32, localProgress);
+        const dist = ${height >= width ? "3.2" : "2.8"};
+        studio.camera.position.set(Math.sin(az) * dist, 1.05, Math.cos(az) * dist);
+        studio.camera.lookAt(0, -0.02, 0);
+        studio.render({ frame });
+      },
+    });
+  </script>
+</body>
+</html>
+`;
+  }
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -6043,152 +6112,65 @@ function buildDataStoryHtml(title, width, height, fps, durationFrames, runtimeIm
   <title>${safeTitle}</title>
   <style>
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
-    #stage { background: #070b12; color: #f8fafc; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    #stage {
+      background: radial-gradient(120% 100% at 50% 0%, #141923 0%, #06080c 100%);
+      color: #f8fafc;
+    }
     .scene {
       position: absolute;
       inset: 0;
-      padding: 6.5% 7.5%;
+      padding: 8%;
       display: flex;
       flex-direction: column;
+      align-items: center;
       justify-content: center;
-      background: radial-gradient(120% 100% at 50% 0%, #111c2d 0%, #070b12 100%);
       opacity: 0;
       pointer-events: none;
     }
-    .scene[data-mf-active="true"] { opacity: 1; pointer-events: auto; }
-    .eyebrow { font-size: 18px; font-weight: 700; letter-spacing: 0.16em; color: #34d399; text-transform: uppercase; }
-    h1 { margin: 16px 0; font-size: clamp(52px, 4.6vw, 84px); line-height: 1.08; letter-spacing: -0.03em; }
-    h2 { margin: 10px 0 28px 0; font-size: clamp(38px, 3.3vw, 56px); line-height: 1.12; letter-spacing: -0.02em; }
-    .sub { margin: 0; font-size: 25px; line-height: 1.48; color: #cbd5e1; max-width: 820px; }
-    .telemetry-layout { display: grid; grid-template-columns: ${height >= width ? "1fr" : "1.25fr 0.85fr"}; gap: 28px; align-items: stretch; }
-    .chart-card, .stat-card, .pillar-card {
-      background: rgba(15, 23, 42, 0.78);
-      border: 1px solid rgba(148, 163, 184, 0.18);
-      border-radius: 22px;
-      padding: 28px;
+    .scene[data-mf-active="true"] {
+      opacity: 1;
+      pointer-events: auto;
     }
-    .stat-stack { display: flex; flex-direction: column; gap: 20px; justify-content: space-between; }
-    .stat-val { font-size: 46px; font-weight: 760; font-variant-numeric: tabular-nums; color: #f8fafc; }
-    .stat-lbl { font-size: 19px; color: #cbd5e1; margin-top: 6px; }
-    .pillars { display: grid; grid-template-columns: ${height > width * 1.15 ? "1fr" : "repeat(3, 1fr)"}; gap: 22px; }
-    .pillar-idx { font: 700 16px/1 ui-monospace, monospace; color: #34d399; margin-bottom: 12px; }
-    .pillar-title { margin: 0 0 10px 0; font-size: 26px; font-weight: 700; }
-    .pillar-desc { margin: 0; font-size: 19px; line-height: 1.48; color: #cbd5e1; }
+    h1 {
+      margin: 0;
+      font-size: clamp(44px, 4.8vw, 84px);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      text-align: center;
+      font-weight: 740;
+      color: #f8fafc;
+    }
   </style>
 </head>
 <body>
   <div id="stage" data-mf-stage>
-    <section class="scene" data-mf-scene="thesis">
-      <div id="thesis-box">
-        <div class="eyebrow" data-mf-id="thesis-eyebrow">Q4 TELEMETRY BRIEF</div>
-        <h1 data-mf-id="thesis-title">${safeTitle}</h1>
-        <p class="sub" data-mf-id="thesis-sub">P99 latency dropped 64% while deterministic render throughput scaled 4.8x.</p>
-      </div>
-    </section>
-
-    <section class="scene" data-mf-scene="curve">
-      <div class="eyebrow" data-mf-id="curve-eyebrow">KEY INDICATORS</div>
-      <h2 data-mf-id="curve-title">Compounding Efficiency Gains</h2>
-      <div class="telemetry-layout">
-        <div class="chart-card" data-mf-id="chart-card" data-mf-no-overlap>
-          <svg viewBox="0 0 640 280" width="100%" height="260" aria-label="Telemetry trend">
-            <defs>
-              <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#34d399" stop-opacity="0.42" />
-                <stop offset="100%" stop-color="#34d399" stop-opacity="0.0" />
-              </linearGradient>
-            </defs>
-            <line x1="20" y1="240" x2="620" y2="240" stroke="rgba(255,255,255,0.12)" stroke-width="1.5" />
-            <line x1="20" y1="140" x2="620" y2="140" stroke="rgba(255,255,255,0.07)" stroke-dasharray="6 6" />
-            <path id="trend-area" d="M20,225 C160,215 260,175 390,115 C480,74 555,48 615,34 L615,240 L20,240 Z" fill="url(#areaGrad)" />
-            <path id="trend-line" d="M20,225 C160,215 260,175 390,115 C480,74 555,48 615,34" fill="none" stroke="#34d399" stroke-width="5" stroke-linecap="round" />
-          </svg>
-        </div>
-        <div class="stat-stack">
-          <div class="stat-card" data-mf-id="stat-latency" data-mf-no-overlap>
-            <div id="val-lat" class="stat-val">-64%</div>
-            <div class="stat-lbl">P99 Render Latency</div>
-          </div>
-          <div class="stat-card" data-mf-id="stat-speed" data-mf-no-overlap>
-            <div id="val-thr" class="stat-val">4.8x</div>
-            <div class="stat-lbl">Cluster Throughput</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="scene" data-mf-scene="summary">
-      <div class="eyebrow" data-mf-id="sum-eyebrow">ARCHITECTURE DRIVERS</div>
-      <h2 data-mf-id="sum-title">Three Pillars Behind the Curve</h2>
-      <div class="pillars">
-        <div class="pillar-card" id="pil-0" data-mf-id="pillar-0" data-mf-no-overlap>
-          <div class="pillar-idx">01</div>
-          <h3 class="pillar-title">Deterministic Seek</h3>
-          <p class="pillar-desc">Frame-exact CSS, SVG, video, and WebGL synchronization.</p>
-        </div>
-        <div class="pillar-card" id="pil-1" data-mf-id="pillar-1" data-mf-no-overlap>
-          <div class="pillar-idx">02</div>
-          <h3 class="pillar-title">Visual Audit 2.0</h3>
-          <p class="pillar-desc">Pre-render WCAG contrast, overflow, and collision checks.</p>
-        </div>
-        <div class="pillar-card" id="pil-2" data-mf-id="pillar-2" data-mf-no-overlap>
-          <div class="pillar-idx">03</div>
-          <h3 class="pillar-title">Cinema Mastering</h3>
-          <p class="pillar-desc">H.264 CRF 15 slow &amp; 48kHz stereo procedural audio.</p>
-        </div>
-      </div>
+    <section class="scene" data-mf-scene="main">
+      <h1 id="stage-title" data-mf-id="stage-title">${safeTitle}</h1>
     </section>
   </div>
 
   <script type="module">
-    import { createStage, clamp, lerp, easeOutCubic, spring } from '${runtimeImport}';
+    import { createStage, clamp, lerp, spring } from '${runtimeImport}';
 
-    const thesisBox = document.getElementById('thesis-box');
-    const trendLine = document.getElementById('trend-line');
-    const trendArea = document.getElementById('trend-area');
-    const valLat = document.getElementById('val-lat');
-    const valThr = document.getElementById('val-thr');
-    const lineLen = 680;
-    trendLine.style.strokeDasharray = String(lineLen);
+    const titleEl = document.getElementById('stage-title');
 
     createStage({
       width: ${width},
       height: ${height},
       fps: ${fps},
       durationFrames: ${durationFrames},
-      scenes: [
-        { id: 'thesis', label: 'Thesis', startFrame: 0, endFrame: ${f1} },
-        { id: 'curve', label: 'Telemetry', startFrame: ${f1}, endFrame: ${f1 + f2}, transitionIn: { kind: 'slide-left', durationFrames: ${t2} } },
-        { id: 'summary', label: 'Takeaway', startFrame: ${f1 + f2}, endFrame: ${durationFrames}, transitionIn: { kind: 'crossfade', durationFrames: ${t3} } },
-      ],
-      audio: [
-        { atFrame: 0, sfx: 'sub-hit', gain: 0.5 },
-        { atFrame: 8, sfx: 'pop-soft', gain: 0.45 },
-        { atFrame: ${f1}, sfx: 'whoosh-soft', gain: 0.5 },
-        { atFrame: ${f1 + Math.min(f2 - 1, 14)}, sfx: 'tick', gain: 0.4 },
-        { atFrame: ${f1 + f2}, sfx: 'whoosh', gain: 0.5 },
-        { atFrame: ${f1 + f2 + Math.min(f3 - 1, 12)}, sfx: 'chime', gain: 0.45 },
-      ],
-      onFrame({ scene, localTime, localProgress }) {
-        if (scene?.id === 'thesis') {
-          const s = spring(localTime, { stiffness: 175, damping: 19 });
-          thesisBox.style.opacity = String(clamp(s * 1.35));
-          thesisBox.style.transform = \`translate3d(0, \${lerp(36, 0, s).toFixed(2)}px, 0)\`;
-        } else if (scene?.id === 'curve') {
-          const p = easeOutCubic(clamp(localProgress * 1.45));
-          trendLine.style.strokeDashoffset = String(lerp(lineLen, 0, p));
-          trendArea.style.opacity = String(p);
-          valLat.textContent = \`-\${Math.round(lerp(0, 64, p))}%\`;
-          valThr.textContent = \`\${lerp(1.0, 4.8, p).toFixed(1)}x\`;
-        } else if (scene?.id === 'summary') {
-          [0, 1, 2].forEach((idx) => {
-            const el = document.getElementById('pil-' + idx);
-            const s = spring(Math.max(0, localTime - idx * 0.09), { stiffness: 185, damping: 20 });
-            el.style.opacity = String(clamp(s * 1.4));
-            el.style.transform = \`translate3d(0, \${lerp(34, 0, s).toFixed(2)}px, 0)\`;
-          });
-        }
+      scenes: [{ id: 'main', label: 'Main', startFrame: 0, endFrame: ${durationFrames} }],
+      audio: [],
+      onFrame({ localTime }) {
+        const s = spring(localTime, { stiffness: 175, damping: 19 });
+        titleEl.style.opacity = String(clamp(s * 1.4));
+        titleEl.style.transform = \`translate3d(0, \${lerp(36, 0, s).toFixed(2)}px, 0)\`;
       },
     });
   </script>
@@ -6197,17 +6179,11 @@ function buildDataStoryHtml(title, width, height, fps, durationFrames, runtimeIm
 `;
 }
 async function initStageProject(options) {
-  const rawTemplate = (options.template ?? "default").toLowerCase();
-  const tplMeta = STAGE_TEMPLATES.find((t) => t.id === rawTemplate);
-  if (!tplMeta) {
-    throw new Error(
-      `USAGE: --template must be one of ${STAGE_TEMPLATES.map((t) => t.id).join(", ")}; got "${String(options.template)}".`
-    );
-  }
   const { width, height } = resolveAspectDimensions(options.aspect, options.width, options.height);
-  const fps = Math.round(options.fps ?? tplMeta.defaultFps);
-  const durationFrames = Math.round(options.durationFrames ?? tplMeta.defaultDurationFrames);
-  const title = options.title ?? (rawTemplate === "default" ? "MotionFlux Stage" : tplMeta.title);
+  const fps = Math.round(options.fps ?? 60);
+  const durationFrames = Math.round(options.durationFrames ?? 180);
+  const title = options.title ?? "MotionFlux Stage";
+  const threeD = Boolean(options.threeD);
   if (!(width >= 160 && width <= 3840 && height >= 160 && height <= 3840)) {
     throw new Error("USAGE: --width and --height must be 160\u20133840 px.");
   }
@@ -6228,165 +6204,16 @@ async function initStageProject(options) {
     await cp2(options.runtimeSourcePath, runtimeTarget);
   }
   const runtimeImport = options.runtimeSourcePath ? "./runtime.mjs" : "/__motionflux/stage/runtime.mjs";
-  const mdContent = buildMotionMdForTemplate(rawTemplate, title, width, height, fps, durationFrames);
+  const mdContent = buildBlankMotionMd(title, width, height, fps, durationFrames, threeD);
   const motionMdPath = join8(outDir, "Motion.md");
   await writeFile6(motionMdPath, mdContent);
-  let html;
-  if (rawTemplate === "saas-launch" || rawTemplate === "hardware-3d") {
-    const doc = parseMotionMd(mdContent);
-    html = compileMotionMdToHtml(doc, { runtimeImportPath: runtimeImport });
-  } else if (rawTemplate === "data-story") {
-    html = buildDataStoryHtml(title, width, height, fps, durationFrames, runtimeImport);
-  } else {
-    const mid = Math.round(durationFrames * 0.55);
-    html = `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${title.replace(/</gu, "&lt;")}</title>
-  <style>
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
-    #stage {
-      background: radial-gradient(120% 100% at 50% 0%, #161b26 0%, #090b10 100%);
-      color: #f8fafc;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .grid-bg {
-      position: absolute;
-      inset: 0;
-      background-image:
-        linear-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-      background-size: 64px 64px;
-      mask-image: radial-gradient(circle at 50% 50%, black 30%, transparent 80%);
-    }
-    .scene {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 8%;
-      gap: 24px;
-      opacity: 0;
-      pointer-events: none;
-    }
-    .scene[data-mf-active="true"] {
-      opacity: 1;
-      pointer-events: auto;
-    }
-    .eyebrow {
-      font-size: 20px;
-      letter-spacing: 0.16em;
-      text-transform: uppercase;
-      color: #60a5fa;
-      font-weight: 600;
-    }
-    h1 {
-      margin: 0;
-      font-size: clamp(56px, 5vw, 96px);
-      line-height: 1.08;
-      letter-spacing: -0.03em;
-      text-align: center;
-      font-weight: 700;
-    }
-    .sub {
-      margin: 0;
-      font-size: 28px;
-      line-height: 1.45;
-      color: #94a3b8;
-      max-width: 780px;
-      text-align: center;
-    }
-    .card {
-      width: min(820px, 82%);
-      padding: 40px 44px;
-      border-radius: 24px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      backdrop-filter: blur(18px);
-      box-shadow: 0 32px 80px rgba(0, 0, 0, 0.45);
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .card-title { margin: 0; font-size: 40px; font-weight: 650; }
-    .card-body { margin: 0; font-size: 24px; color: #cbd5e1; line-height: 1.5; }
-  </style>
-</head>
-<body>
-  <div id="stage" data-mf-stage>
-    <div class="grid-bg" data-mf-allow-bleed data-mf-role="background"></div>
-
-    <section class="scene" data-mf-scene="intro">
-      <div class="eyebrow" data-mf-id="eyebrow">MOTIONFLUX STAGE</div>
-      <h1 id="hero-title" data-mf-id="hero-title">${title.replace(/</gu, "&lt;")}</h1>
-      <p id="hero-sub" class="sub" data-mf-id="hero-sub">HTML / CSS / SVG / WebGL \u786E\u5B9A\u6027\u89C6\u9891\u5E95\u5EA7</p>
-    </section>
-
-    <section class="scene" data-mf-scene="detail">
-      <div id="detail-card" class="card" data-mf-id="detail-card" data-mf-no-overlap>
-        <h2 class="card-title">\u73B0\u4EE3\u6392\u7248 \xB7 \u7269\u7406\u66F2\u7EBF \xB7 \u81EA\u52A8\u9632\u7A7F\u5E2E</h2>
-        <p class="card-body">\u5728\u6D4F\u89C8\u5668\u91CC\u76F4\u63A5\u9884\u89C8\u3001\u9010\u5E27\u62D6\u52A8\u3001\u6267\u884C DOM \u51E0\u4F55\u5BA1\u8BA1\uFF0C\u5E76\u5BFC\u51FA\u5E26\u7A0B\u5E8F\u5316\u97F3\u6548\u7684 MP4\u3002</p>
-      </div>
-    </section>
-  </div>
-
-  <script type="module">
-    import { createStage, clamp, lerp, remap, spring } from '${runtimeImport}';
-
-    const heroTitle = document.getElementById('hero-title');
-    const heroSub = document.getElementById('hero-sub');
-    const detailCard = document.getElementById('detail-card');
-
-    createStage({
-      width: ${width},
-      height: ${height},
-      fps: ${fps},
-      durationFrames: ${durationFrames},
-      scenes: [
-        { id: 'intro', label: '\u5F00\u573A', startFrame: 0, endFrame: ${mid} },
-        { id: 'detail', label: '\u5185\u5BB9', startFrame: ${mid}, endFrame: ${durationFrames} },
-      ],
-      audio: [
-        { atFrame: 4, sfx: 'whoosh-soft', gain: 0.45 },
-        { atFrame: 12, sfx: 'pop-soft', gain: 0.5 },
-        { atFrame: ${mid}, sfx: 'whoosh', gain: 0.55 },
-        { atFrame: ${mid + 8}, sfx: 'chime', gain: 0.4 },
-      ],
-      onFrame({ frame, scene, localTime }) {
-        if (scene?.id === 'intro') {
-          const s1 = spring(localTime, { stiffness: 170, damping: 18 });
-          const s2 = spring(Math.max(0, localTime - 0.14), { stiffness: 160, damping: 19 });
-          heroTitle.style.opacity = String(clamp(s1 * 1.4));
-          heroTitle.style.transform = \`translate3d(0, \${lerp(42, 0, s1).toFixed(2)}px, 0) scale(\${lerp(0.96, 1, s1).toFixed(4)})\`;
-          heroSub.style.opacity = String(clamp(s2 * 1.4));
-          heroSub.style.transform = \`translate3d(0, \${lerp(28, 0, s2).toFixed(2)}px, 0)\`;
-        } else if (scene?.id === 'detail') {
-          const s = spring(localTime, { stiffness: 190, damping: 20 });
-          const fadeOut = remap(frame, ${durationFrames - 12}, ${durationFrames - 1}, 1, 0.92);
-          detailCard.style.opacity = String(clamp(s * 1.35) * fadeOut);
-          detailCard.style.transform = \`translate3d(0, \${lerp(48, 0, s).toFixed(2)}px, 0) scale(\${lerp(0.94, 1, s).toFixed(4)})\`;
-        }
-      },
-    });
-  </script>
-</body>
-</html>
-`;
-  }
   const entry = join8(outDir, "index.html");
-  await writeFile6(entry, html);
+  await writeFile6(entry, buildBlankHtml(title, width, height, fps, durationFrames, runtimeImport, threeD));
   return {
     directory: outDir,
     entry,
     motionMd: motionMdPath,
-    template: rawTemplate,
+    threeD,
     runtime: options.runtimeSourcePath ? runtimeTarget : "/__motionflux/stage/runtime.mjs",
     width,
     height,
@@ -6400,9 +6227,10 @@ var MCP_RESOURCES = [
   { uri: "motionflux://docs/skill", name: "MotionFlux Skill Overview", mimeType: "text/markdown", relPath: "SKILL.md" },
   { uri: "motionflux://docs/stage", name: "Stage Runtime Protocol (stage-1)", mimeType: "text/markdown", relPath: "stage/README.md" },
   { uri: "motionflux://docs/motion-md", name: "Motion.md Director Script Spec", mimeType: "text/markdown", relPath: "references/motion-md.md" },
-  { uri: "motionflux://docs/physical-3d", name: "Physical 3D & Mechanical Engineering Rules", mimeType: "text/markdown", relPath: "references/physical-3d.md" },
-  { uri: "motionflux://docs/studio", name: "3D PBR & CAD Studio Kit (studio.mjs)", mimeType: "text/markdown", relPath: "atoms/studio.md" },
+  { uri: "motionflux://docs/3d-stage", name: "3D Stage & glTF/Three.js Guide", mimeType: "text/markdown", relPath: "references/3d-stage.md" },
+  { uri: "motionflux://docs/studio", name: "3D Stage Studio Helper (studio.mjs)", mimeType: "text/markdown", relPath: "atoms/studio.md" },
   { uri: "motionflux://docs/install", name: "Environment Check & Automated Setup", mimeType: "text/markdown", relPath: "references/install.md" },
+  { uri: "motionflux://docs/breakdown", name: "Reference Video Breakdown Guide", mimeType: "text/markdown", relPath: "references/breakdown.md" },
   { uri: "motionflux://docs/catalog", name: "53 2D Motion Atoms Catalog", mimeType: "text/markdown", relPath: "assets/catalog.md" }
 ];
 var MCP_TOOLS = [
@@ -6434,11 +6262,6 @@ var MCP_TOOLS = [
     }
   },
   {
-    name: "motionflux_templates",
-    description: "List built-in commercial Stage and Motion.md templates (default, saas-launch, hardware-3d, data-story).",
-    inputSchema: { type: "object", properties: {} }
-  },
-  {
     name: "motionflux_search_atoms",
     description: "Search the 53 zero-dependency pure motion atoms by effect, property, or keyword.",
     inputSchema: {
@@ -6451,12 +6274,12 @@ var MCP_TOOLS = [
   },
   {
     name: "motionflux_init",
-    description: "Scaffold a runnable Stage HTML + Motion.md project from a built-in commercial template.",
+    description: "Scaffold a clean blank Stage HTML + Motion.md project (2D by default, or WebGL/Three.js 3D with threeD=true).",
     inputSchema: {
       type: "object",
       properties: {
         outDir: { type: "string", description: "Target directory to create." },
-        template: { type: "string", enum: ["default", "saas-launch", "hardware-3d", "data-story"] },
+        threeD: { type: "boolean", description: "Pre-wire a blank WebGL/Three.js 3D canvas via atoms/studio.mjs." },
         aspect: { type: "string", enum: ["16:9", "9:16", "1:1", "4:5"] },
         width: { type: "number" },
         height: { type: "number" },
@@ -6536,19 +6359,35 @@ var MCP_TOOLS = [
       },
       required: ["videoPath", "outDir"]
     }
+  },
+  {
+    name: "motionflux_breakdown",
+    description: 'Render a reference video breakdown ("source clip + synchronized atom timeline tracks" stacked MP4, GIF, or WebM) from a breakdown.json file.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to breakdown.json (e.g. edited from breakdown.template.json)." },
+        outPath: { type: "string", description: "Output file path ending in .mp4, .gif, or .webm." },
+        title: { type: "string", description: "Optional timeline header title override." },
+        width: { type: "number", description: "Optional output width in pixels (160\u20133840)." },
+        fps: { type: "number", description: "Optional output frame rate (1\u201360; GIF supports 10, 20, 25, or 50)." },
+        browser: { type: "string", description: "Optional explicit browser executable path." }
+      },
+      required: ["path", "outPath"]
+    }
   }
 ];
 async function withTempStageFromPath(inputPath, aspect, fn) {
   const abs = resolve8(inputPath);
   if (!/\.md$/iu.test(abs)) return fn(abs);
-  const doc = parseMotionMd(await readFile3(abs, "utf8"), aspect ? { aspect } : {});
+  const doc = parseMotionMd(await readFile4(abs, "utf8"), aspect ? { aspect } : {});
   const html = compileMotionMdToHtml(doc);
-  const tempHtml = join9(dirname5(abs), `.mf-mcp-${process.pid}-${Date.now()}.html`);
+  const tempHtml = join9(dirname7(abs), `.mf-mcp-${process.pid}-${Date.now()}.html`);
   await writeFile7(tempHtml, html);
   try {
     return await fn(tempHtml);
   } finally {
-    await rm4(tempHtml, { force: true });
+    await rm5(tempHtml, { force: true });
   }
 }
 async function dispatchMcpRequest(req, motionfluxRoot2) {
@@ -6585,7 +6424,7 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
       const uri = String(req.params?.uri ?? "");
       const found = MCP_RESOURCES.find((r) => r.uri === uri);
       if (!found) return err(-32602, `Unknown resource URI: ${uri}`);
-      const text4 = await readFile3(join9(motionfluxRoot2, found.relPath), "utf8");
+      const text4 = await readFile4(join9(motionfluxRoot2, found.relPath), "utf8");
       return ok({
         contents: [{ uri: found.uri, mimeType: found.mimeType, text: text4 }]
       });
@@ -6615,6 +6454,10 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
           const browserArg = typeof toolArgs.browser === "string" ? toolArgs.browser : void 0;
           const jsOk = Number(process.versions.node.split(".")[0]) >= 22;
           if (backend === "js") return { backend, available: jsOk, node: process.version, capabilities: capabilities.length };
+          if (backend === "browser") {
+            const br2 = await findBrowser(browserArg);
+            return br2 ? { backend, available: true, path: br2, version: toolVersion(br2, "--version") ?? "unknown" } : { backend, available: false };
+          }
           if (backend === "webgl2") {
             const br2 = await findBrowser(browserArg);
             return br2 ? { backend, browser: br2, ...await probeWebGL2(br2) } : { backend, available: false };
@@ -6622,6 +6465,11 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
           if (backend === "webgpu") {
             const br2 = await findBrowser(browserArg);
             return br2 ? { backend, browser: br2, ...await probeWebGPU(br2) } : { backend, available: false };
+          }
+          if (backend === "ffmpeg") {
+            const ffBin = ffmpegPath();
+            const ff2 = toolVersion(ffBin);
+            return ff2 ? { backend, available: true, path: ffBin, version: ff2, probe: toolVersion(ffBin.replace(/ffmpeg(\.exe)?$/u, "ffprobe$1")) !== void 0 } : { backend, available: false };
           }
           const br = await findBrowser(browserArg);
           const ff = toolVersion(ffmpegPath());
@@ -6661,9 +6509,6 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
           return { applied: true, executed };
         });
       }
-      if (name === "motionflux_templates") {
-        return wrapToolResult(async () => ({ templates: listStageTemplates() }));
-      }
       if (name === "motionflux_search_atoms") {
         return wrapToolResult(async () => ({
           capabilities: searchCapabilities(String(toolArgs.query ?? ""))
@@ -6673,7 +6518,7 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
         return wrapToolResult(
           async () => initStageProject({
             outDir: String(toolArgs.outDir),
-            ...typeof toolArgs.template === "string" ? { template: toolArgs.template } : {},
+            ...typeof toolArgs.threeD === "boolean" ? { threeD: toolArgs.threeD } : {},
             ...typeof toolArgs.aspect === "string" ? { aspect: toolArgs.aspect } : {},
             ...typeof toolArgs.width === "number" ? { width: toolArgs.width } : {},
             ...typeof toolArgs.height === "number" ? { height: toolArgs.height } : {},
@@ -6686,7 +6531,7 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
       }
       if (name === "motionflux_plan") {
         return wrapToolResult(async () => {
-          const raw = typeof toolArgs.path === "string" ? await readFile3(resolve8(toolArgs.path), "utf8") : String(toolArgs.markdown ?? "");
+          const raw = typeof toolArgs.path === "string" ? await readFile4(resolve8(toolArgs.path), "utf8") : String(toolArgs.markdown ?? "");
           return parseMotionMd(raw, typeof toolArgs.aspect === "string" ? { aspect: toolArgs.aspect } : {});
         });
       }
@@ -6701,7 +6546,7 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
               ...hasRuntime ? { runtimeSourcePath: runtimeSource } : {}
             });
           }
-          const work = await mkdtemp3(join9(tmpdir3(), "motionflux-mcp-md-"));
+          const work = await mkdtemp4(join9(tmpdir4(), "motionflux-mcp-md-"));
           try {
             const mdPath = join9(work, "Motion.md");
             await writeFile7(mdPath, String(toolArgs.markdown ?? ""));
@@ -6711,7 +6556,7 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
               ...hasRuntime ? { runtimeSourcePath: runtimeSource } : {}
             });
           } finally {
-            await rm4(work, { recursive: true, force: true });
+            await rm5(work, { recursive: true, force: true });
           }
         });
       }
@@ -6731,7 +6576,7 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
           );
           const content = [{ type: "text", text: JSON.stringify(report, null, 2) }];
           if (report.contactSheet) {
-            const pngBytes = await readFile3(report.contactSheet);
+            const pngBytes = await readFile4(report.contactSheet);
             content.push({ type: "image", data: pngBytes.toString("base64"), mimeType: "image/png" });
           }
           return ok({ content });
@@ -6746,7 +6591,7 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
         return wrapToolResult(async () => {
           const inputPath = String(toolArgs.path);
           const outPath = String(toolArgs.outPath);
-          await mkdir6(dirname5(resolve8(outPath)), { recursive: true });
+          await mkdir6(dirname7(resolve8(outPath)), { recursive: true });
           const aspect = typeof toolArgs.aspect === "string" ? toolArgs.aspect : void 0;
           return withTempStageFromPath(
             inputPath,
@@ -6768,6 +6613,18 @@ async function dispatchMcpRequest(req, motionfluxRoot2) {
           async () => inspectReferenceVideo(String(toolArgs.videoPath), {
             outDir: String(toolArgs.outDir),
             ...typeof toolArgs.tiles === "number" ? { tiles: toolArgs.tiles } : {}
+          })
+        );
+      }
+      if (name === "motionflux_breakdown") {
+        return wrapToolResult(
+          async () => renderVideoBreakdownFile(resolve8(String(toolArgs.path)), {
+            outPath: String(toolArgs.outPath),
+            ...typeof toolArgs.title === "string" ? { title: toolArgs.title } : {},
+            ...typeof toolArgs.width === "number" ? { width: toolArgs.width } : {},
+            ...typeof toolArgs.fps === "number" ? { fps: toolArgs.fps } : {},
+            ...typeof toolArgs.browser === "string" ? { browser: toolArgs.browser } : {},
+            resourceRoot: join9(motionfluxRoot2, "scripts", "resources")
           })
         );
       }
@@ -6850,75 +6707,41 @@ ${json}`);
   });
 }
 
-// packages/renderer-browser/src/breakdown.ts
-var unitOf = (plan) => plan.width / 640;
-var header = 46;
-var blockHeight = 22;
-var laneGap = 4;
-var trackGap = 12;
-var footer = 18;
-function layout(plan) {
-  let top = header;
-  const tracks = plan.tracks.map((track) => {
-    const ends = [];
-    const blocks = [...track.blocks].sort((a, b) => a.from - b.from || a.to - b.to).map((block) => {
-      let lane = ends.findIndex((end) => end <= block.from);
-      if (lane < 0) lane = ends.length;
-      ends[lane] = block.to;
-      return { ...block, lane };
-    });
-    const height = Math.max(1, ends.length) * (blockHeight + laneGap) - laneGap;
-    const result = { track, blocks, top, height };
-    top += height + trackGap;
-    return result;
-  });
-  return { tracks, height: top + footer };
-}
-function panelHeight(plan) {
-  return Math.ceil(layout(plan).height * unitOf(plan));
-}
-function breakdownSize(plan, scene) {
-  const sceneHeight = Math.round(scene.height * plan.width / scene.width);
-  const height = sceneHeight + panelHeight(plan);
-  return { width: plan.width + plan.width % 2, height: height + height % 2, sceneHeight };
-}
-
 // packages/cli/src/index.ts
-import { spawn as spawn4, spawnSync as spawnSync5 } from "node:child_process";
-var resourceRoot = join10(dirname6(fileURLToPath(import.meta.url)), "resources");
-var motionfluxRoot = resolve9(dirname6(fileURLToPath(import.meta.url)), "..");
+var resourceRoot = join10(dirname8(fileURLToPath2(import.meta.url)), "resources");
+var motionfluxRoot = resolve9(dirname8(fileURLToPath2(import.meta.url)), "..");
 var isHtmlInput = (path2) => Boolean(path2 && /\.html?$/iu.test(path2));
 var isMarkdownInput = (path2) => Boolean(path2 && /\.md$/iu.test(path2));
 async function withStageEntry(inputPath, aspect, fn) {
   if (!isMarkdownInput(inputPath)) return fn(inputPath);
   const absMd = resolve9(inputPath);
-  const doc = parseMotionMd(await readFile4(absMd, "utf8"), aspect ? { aspect } : {});
+  const doc = parseMotionMd(await readFile5(absMd, "utf8"), aspect ? { aspect } : {});
   const html = compileMotionMdToHtml(doc);
-  const tempHtml = join10(dirname6(absMd), `.mf-stage-${process.pid}-${Date.now()}.html`);
+  const tempHtml = join10(dirname8(absMd), `.mf-stage-${process.pid}-${Date.now()}.html`);
   await writeFile8(tempHtml, html);
   try {
     return await fn(tempHtml, doc);
   } finally {
-    await rm5(tempHtml, { force: true });
+    await rm6(tempHtml, { force: true });
   }
 }
 async function readScene(path2) {
   if (!path2) throw new Error("USAGE: Supply a scene JSON path.");
-  const scene = JSON.parse(await readFile4(resolve9(path2), "utf8"));
+  const scene = JSON.parse(await readFile5(resolve9(path2), "utf8"));
   assertScene(scene);
   return scene;
 }
 async function assetBytes(scene, scenePath) {
   const encoded = {};
   for (const asset of Object.values(scene.assets)) {
-    const data = await readFile4(resolve9(dirname6(scenePath), asset.src));
+    const data = await readFile5(resolve9(dirname8(scenePath), asset.src));
     if (createHash2("sha256").update(data).digest("hex") !== asset.sha256) throw new Error(`ASSET_HASH: ${asset.src} differs from the scene lock.`);
     encoded[asset.src] = data.toString("base64");
   }
   return encoded;
 }
 async function save(path2, data) {
-  await mkdir7(dirname6(resolve9(path2)), { recursive: true });
+  await mkdir7(dirname8(resolve9(path2)), { recursive: true });
   await writeFile8(resolve9(path2), data);
 }
 function parseFrameList(list) {
@@ -6939,7 +6762,7 @@ function parseFrames(list, total2) {
   return frames;
 }
 var numeric = ["frame", "width", "height", "duration", "fps", "scale", "port", "crf", "tiles"];
-var textual = ["out", "previous", "scene", "authoring", "backend", "frames", "browser", "quality", "target", "manager", "template", "aspect", "text", "color", "background", "title", "contact"];
+var textual = ["out", "previous", "scene", "authoring", "backend", "frames", "browser", "quality", "target", "manager", "aspect", "text", "color", "background", "title", "contact"];
 function parseArgs(args) {
   const command = args.shift() ?? "help";
   const positional = [];
@@ -6964,6 +6787,10 @@ function parseArgs(args) {
       options.apply = true;
       continue;
     }
+    if (arg === "--3d") {
+      options.threeD = true;
+      continue;
+    }
     const isNumber = numeric.includes(key);
     if (arg.startsWith("--") && (isNumber || textual.includes(key))) {
       const value = args[++i];
@@ -6979,7 +6806,6 @@ function parseArgs(args) {
   const supported = {
     help: [],
     mcp: [],
-    templates: [],
     search: [],
     patterns: [],
     compose: ["out"],
@@ -6991,7 +6817,7 @@ function parseArgs(args) {
     preview: ["out"],
     "export-html": ["out"],
     deliver: ["out", "previous", "authoring"],
-    init: ["template", "aspect", "width", "height", "duration", "fps", "title"],
+    init: ["aspect", "width", "height", "duration", "fps", "title", "threeD"],
     plan: ["out", "aspect"],
     compile: ["out", "aspect", "width", "height"],
     audit: ["frames", "out", "contact", "browser", "aspect"],
@@ -7007,7 +6833,7 @@ function parseArgs(args) {
   };
   if (!supported[command]) throw new Error(`UNSUPPORTED_COMMAND: ${command}. Use help to see implemented commands.`);
   for (const key of Object.keys(options)) if (!supported[command].includes(key)) throw new Error(`USAGE: --${key} is not supported by ${command}.`);
-  if (!["search", "patterns"].includes(command) && positional.length > (["help", "mcp", "templates", "doctor", "setup"].includes(command) ? 0 : 1)) throw new Error("USAGE: Too many positional arguments.");
+  if (!["search", "patterns"].includes(command) && positional.length > (["help", "mcp", "doctor", "setup"].includes(command) ? 0 : 1)) throw new Error("USAGE: Too many positional arguments.");
   return { command, positional, ...options };
 }
 async function scaffold(id4, options) {
@@ -7072,7 +6898,7 @@ async function scaffold(id4, options) {
   };
 }
 async function renderBreakdown(scene, html, plan, args) {
-  const format = extname3(args.out).slice(1).toLowerCase();
+  const format = extname5(args.out).slice(1).toLowerCase();
   if (!["gif", "mp4", "webm"].includes(format)) throw new Error("USAGE: breakdown writes .gif, .mp4 or .webm.");
   const sceneFps = scene.fps.numerator / scene.fps.denominator;
   const fps = args.fps ?? (format === "gif" ? 25 : sceneFps);
@@ -7085,15 +6911,15 @@ async function renderBreakdown(scene, html, plan, args) {
   const count = Math.max(1, Math.floor(seconds2 * fps + 1e-9));
   const frames = Array.from({ length: count }, (_, k) => k * sceneFps / fps);
   const size2 = breakdownSize(plan, scene.canvas);
-  const work = await mkdtemp4(join10(tmpdir4(), "motionflux-breakdown-"));
+  const work = await mkdtemp5(join10(tmpdir5(), "motionflux-breakdown-"));
   const page = join10(work, "breakdown.html");
   const out = resolve9(args.out);
   try {
     await writeFile8(page, html);
-    await mkdir7(dirname6(out), { recursive: true });
+    await mkdir7(dirname8(out), { recursive: true });
     await encodeVideo(out, format, false, { numerator: fps, denominator: 1 }, (write) => captureFrames(page, frames, browser, false, (_frame, png) => write(png)));
   } finally {
-    await rm5(work, { recursive: true, force: true });
+    await rm6(work, { recursive: true, force: true });
   }
   const written = probeVideo(out);
   const expectedSeconds = count / fps;
@@ -7117,101 +6943,6 @@ async function renderBreakdown(scene, html, plan, args) {
     lock: versionLock(scene)
   };
 }
-async function renderVideoBreakdown(file, args) {
-  const breakdown = readVideoBreakdown(JSON.parse(await readFile4(file, "utf8")));
-  if (args.title) breakdown.title = args.title;
-  const format = extname3(args.out ?? "").slice(1).toLowerCase();
-  if (!args.out || !["gif", "mp4", "webm"].includes(format)) throw new Error("USAGE: breakdown writes --out <file>.gif, .mp4 or .webm.");
-  const fps = args.fps ?? (format === "gif" ? 25 : 30);
-  if (!(fps >= 1 && fps <= 60)) throw new Error("USAGE: --fps must be 1\u201360.");
-  if (format === "gif" && !Number.isInteger(100 / fps)) throw new Error("USAGE: GIF frame delays are whole hundredths of a second; use --fps 10, 20, 25 or 50.");
-  if (!toolVersion(ffmpegPath())) throw new Error("FFMPEG_MISSING: ffmpeg was not found. Install it or set MOTIONFLUX_FFMPEG_PATH.");
-  const video = resolve9(dirname6(file), breakdown.source.video);
-  await stat6(video).catch(() => {
-    throw new Error(`SOURCE_MISSING: ${video} does not exist. source.video is relative to the breakdown file.`);
-  });
-  const probe = ffmpegPath().replace(/ffmpeg(\.exe)?$/u, "ffprobe$1");
-  const probed = spawnSync5(probe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", video], { encoding: "utf8" });
-  if (probed.status !== 0) throw new Error(`SOURCE_UNREADABLE: ffprobe could not read ${video}.`);
-  const meta = JSON.parse(probed.stdout);
-  const source = meta.streams[0];
-  const length = Number(meta.format.duration);
-  if (!source) throw new Error(`SOURCE_UNREADABLE: ${video} has no video stream.`);
-  if (breakdown.source.to > length + 0.05) throw new Error(`USAGE: source.to ${breakdown.source.to} s is past the end of the video (${length.toFixed(2)} s).`);
-  const even = (value) => Math.round(value / 2) * 2;
-  const width = even(args.width ?? Math.min(format === "gif" ? 640 : 960, source.width));
-  if (width < 160 || width > 3840) throw new Error("USAGE: --width must be 160\u20133840 px.");
-  const pictureHeight = even(source.height * width / source.width);
-  const seconds2 = breakdown.source.to - breakdown.source.from;
-  const count = Math.max(1, Math.floor(seconds2 * fps + 1e-9));
-  const plan = videoBreakdownPlan(breakdown, { width, fps, frames: count });
-  const panel = panelHeight(plan) + panelHeight(plan) % 2;
-  const browser = await findBrowser(args.browser);
-  if (!browser) throw new Error("BROWSER_MISSING: breakdown draws the timeline in a Chrome, Chromium or Edge you already have. None was found; pass --browser <path> or set MOTIONFLUX_BROWSER_PATH.");
-  const work = await mkdtemp4(join10(tmpdir4(), "motionflux-breakdown-"));
-  const out = resolve9(args.out);
-  try {
-    const script = await readFile4(join10(resourceRoot, "breakdown-panel.js"), "utf8");
-    const page = join10(work, "panel.html");
-    await writeFile8(page, `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#0f1114"><canvas></canvas><script id="plan-data" type="application/json">${JSON.stringify(plan).replace(/</gu, "\\u003c")}</script><script>${script.replace(/<\/script/giu, "<\\/script")}</script>`);
-    await mkdir7(join10(work, "panel"));
-    await captureFrames(page, Array.from({ length: count }, (_, i) => i), browser, false, (frame, png) => writeFile8(join10(work, "panel", `${String(frame).padStart(6, "0")}.png`), png));
-    await mkdir7(dirname6(out), { recursive: true });
-    const stack = `[0:v]fps=${fps},scale=${width}:${pictureHeight}:flags=lanczos,setsar=1[clip];[clip][1:v]vstack=inputs=2`;
-    const encode = format === "gif" ? ["-filter_complex", `${stack},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`, "-loop", "0"] : format === "mp4" ? ["-filter_complex", `${stack},format=yuv420p`, "-c:v", "libx264", "-crf", "18", "-movflags", "+faststart"] : ["-filter_complex", `${stack},format=yuv420p`, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "28"];
-    const result = await new Promise((done) => {
-      const child = spawn4(ffmpegPath(), [
-        "-y",
-        "-v",
-        "error",
-        "-ss",
-        String(breakdown.source.from),
-        "-t",
-        String(seconds2),
-        "-i",
-        video,
-        "-framerate",
-        String(fps),
-        "-i",
-        join10(work, "panel", "%06d.png"),
-        ...encode,
-        "-an",
-        "-frames:v",
-        String(count),
-        out
-      ], { stdio: ["ignore", "ignore", "pipe"] });
-      let log = "";
-      child.stderr.on("data", (chunk) => {
-        log += chunk;
-      });
-      child.once("close", (code) => done({ code, log }));
-    });
-    if (result.code !== 0) throw new Error(`ENCODE_FAILED: ffmpeg exited with code ${result.code}. ${result.log.trim().split("\n").slice(-3).join(" ")}`);
-  } finally {
-    await rm5(work, { recursive: true, force: true });
-  }
-  const written = probeVideo(out);
-  const height = pictureHeight + panel;
-  return {
-    path: out,
-    type: format === "gif" ? "image/gif" : `video/${format}`,
-    bytes: (await stat6(out)).size,
-    fps,
-    source: { video, from: breakdown.source.from, to: breakdown.source.to, width: source.width, height: source.height },
-    expected: { frames: count, durationSeconds: count / fps, width, height },
-    written: written ?? "ffprobe not available; the file was not read back",
-    verified: Boolean(written && written.frames === count && written.width === width && written.height === height && Math.abs(written.durationSeconds - count / fps) <= 1 / fps + 0.01),
-    tracks: plan.tracks.map((track) => ({
-      atom: track.symbol,
-      name: track.name,
-      seconds: track.blocks.map(({ from, to }) => [Math.round((breakdown.source.from + from / fps) * 100) / 100, Math.round((breakdown.source.from + to / fps) * 100) / 100]),
-      blocks: track.blocks.map(({ name, from, to }) => ({ name, seconds: [Math.round((breakdown.source.from + from / fps) * 100) / 100, Math.round((breakdown.source.from + to / fps) * 100) / 100] }))
-    })),
-    audio: false,
-    videoDelivered: true,
-    browser
-  };
-}
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const path2 = args.positional[0];
@@ -7221,8 +6952,7 @@ async function main() {
         "doctor [--backend all|js|browser|webgl2|webgpu|ffmpeg] [--browser <path>]  (check full runtime environment)",
         "setup [--target all|browser|ffmpeg] [--manager auto|playwright|brew|apt|dnf|pacman|apk|winget|scoop|choco] [--apply]  (plan or install missing runtime dependencies)",
         "mcp  (start zero-dependency Model Context Protocol stdio server for Claude/Cursor/Antigravity/Codex)",
-        "templates  (list built-in Stage & Motion.md commercial templates)",
-        'init <dir> [--template default|saas-launch|hardware-3d|data-story] [--aspect 16:9|9:16|1:1|4:5] [--fps 60] [--duration 240] [--title "\u2026"]',
+        'init <dir> [--3d] [--aspect 16:9|9:16|1:1|4:5] [--width 1920] [--height 1080] [--fps 60] [--duration 180] [--title "\u2026"]',
         "plan <Motion.md> [--aspect 16:9|9:16|1:1|4:5] [--out stage.plan.json]  (parse & validate Motion.md director script + pacing diagnostics)",
         "compile <Motion.md> --out <dir> [--aspect 16:9|9:16|1:1|4:5]  (compile Motion.md into runnable HTML/CSS/SVG/3D Stage project)",
         "audit <stage.html | Motion.md> [--aspect 16:9|9:16|1:1|4:5] [--frames 0,30,60] [--out report.json] [--contact sheet.png] [--browser <path>]",
@@ -7234,16 +6964,14 @@ async function main() {
         "search <query> --json",
         "describe <id> --json",
         'breakdown <scene.json | breakdown.json> --out breakdown.gif|.mp4|.webm [--title "\u2026"] [--width 960] [--fps 25]'
-      ], delivery: "Zero-dependency MCP server + Motion.md director compiler (multi-aspect 16:9 / 9:16 / 1:1 / 4:5) + HTML/CSS/SVG/WebGL Stage runtime + 3D PBR/CAD studio kit + WCAG/DOM visual audit + procedural SFX + cinema MP4/MOV/WebM/PNG capture." };
-    case "templates":
-      return { templates: listStageTemplates() };
+      ], delivery: "Zero-dependency MCP server + Motion.md director compiler (multi-aspect 16:9 / 9:16 / 1:1 / 4:5) + HTML/CSS/SVG/WebGL Stage runtime + optional Three.js/glTF 3D studio + WCAG/DOM visual audit + procedural SFX + cinema MP4/MOV/WebM/PNG capture." };
     case "init": {
-      if (!path2) throw new Error("USAGE: init <new-directory> [--template default|saas-launch|hardware-3d|data-story] [--aspect 16:9|9:16|1:1|4:5] [--width 1920] [--height 1080] [--fps 60] [--duration 240]");
+      if (!path2) throw new Error("USAGE: init <new-directory> [--3d] [--aspect 16:9|9:16|1:1|4:5] [--width 1920] [--height 1080] [--fps 60] [--duration 180]");
       const runtimeSource = join10(motionfluxRoot, "stage", "runtime.mjs");
       const hasRuntime = await stat6(runtimeSource).then(() => true, () => false);
       return initStageProject({
         outDir: path2,
-        ...args.template !== void 0 ? { template: args.template } : {},
+        ...args.threeD !== void 0 ? { threeD: args.threeD } : {},
         ...args.aspect !== void 0 ? { aspect: args.aspect } : {},
         ...args.width !== void 0 ? { width: args.width } : {},
         ...args.height !== void 0 ? { height: args.height } : {},
@@ -7256,7 +6984,7 @@ async function main() {
     case "plan": {
       if (!path2) throw new Error("USAGE: plan <Motion.md> [--aspect 16:9|9:16|1:1|4:5] [--out stage.plan.json]");
       if (args.aspect) {
-        const doc = parseMotionMd(await readFile4(resolve9(path2), "utf8"), { aspect: args.aspect });
+        const doc = parseMotionMd(await readFile5(resolve9(path2), "utf8"), { aspect: args.aspect });
         if (args.out) {
           await save(args.out, `${JSON.stringify(doc, null, 2)}
 `);
@@ -7303,14 +7031,14 @@ async function main() {
     }
     case "sfx": {
       if (!path2 || !args.out) throw new Error("USAGE: sfx <audio.json> --out <track.wav> [--duration 5] [--fps 30]");
-      const raw = JSON.parse(await readFile4(resolve9(path2), "utf8"));
+      const raw = JSON.parse(await readFile5(resolve9(path2), "utf8"));
       const cues = Array.isArray(raw) ? raw : raw.cues ?? raw.audio ?? [];
       const fps = args.fps ?? (Array.isArray(raw) ? 30 : raw.fps ?? 30);
       const durationSec = args.duration ?? (Array.isArray(raw) ? 5 : raw.durationSec ?? 5);
       if (!(durationSec > 0 && fps > 0)) throw new Error("USAGE: --duration and --fps must be positive numbers.");
       const { wav, proceduralCount } = synthesizeSfxTrack(cues, durationSec, fps);
       const out = resolve9(args.out);
-      await mkdir7(dirname6(out), { recursive: true });
+      await mkdir7(dirname8(out), { recursive: true });
       await writeFile8(out, wav);
       return { path: out, bytes: wav.length, durationSeconds: durationSec, sampleRate: 48e3, channels: 2, proceduralCount };
     }
@@ -7318,7 +7046,7 @@ async function main() {
       const target = resolve9(path2 ?? ".");
       const info = await stat6(target).catch(() => void 0);
       if (!info) throw new Error(`PATH_MISSING: ${target} does not exist.`);
-      const dir = info.isDirectory() ? target : dirname6(target);
+      const dir = info.isDirectory() ? target : dirname8(target);
       const entry = info.isDirectory() ? "index.html" : target.slice(dir.length + 1);
       const server = await startStageServer(dir, { motionfluxRoot, port: args.port ?? 4178 });
       process.stdout.write(`${JSON.stringify({ ok: true, result: { url: `${server.url}/${entry}`, root: dir, port: server.port } }, null, 2)}
@@ -7335,31 +7063,31 @@ async function main() {
     case "search":
       return { capabilities: searchCapabilities(args.positional.join(" ")) };
     case "patterns": {
-      const indexPath = join10(dirname6(resourceRoot), "../assets/patterns/index.json");
-      const index = JSON.parse(await readFile4(indexPath, "utf8"));
+      const indexPath = join10(dirname8(resourceRoot), "../assets/patterns/index.json");
+      const index = JSON.parse(await readFile5(indexPath, "utf8"));
       const terms = args.positional.join(" ").normalize("NFKC").toLowerCase().split(/\s+/u).filter(Boolean);
       return { match: "all-keywords; suitability is decided by the agent", patterns: index.patterns.filter((pattern) => terms.every((term) => JSON.stringify(pattern).normalize("NFKC").toLowerCase().includes(term))) };
     }
     case "controls": {
       if (!path2 || !args.scene) throw new Error("USAGE: controls <authoring.json> --scene <scene.json>");
-      const report = inspectControls(JSON.parse(await readFile4(resolve9(path2), "utf8")), await readScene(args.scene));
+      const report = inspectControls(JSON.parse(await readFile5(resolve9(path2), "utf8")), await readScene(args.scene));
       return { ...report, savedValuesOnly: true };
     }
     case "compose": {
       if (!path2 || !args.out) throw new Error("USAGE: compose <brief.json> --out <new-directory>");
-      const brief = readBrief(JSON.parse(await readFile4(resolve9(path2), "utf8")));
-      const bytes = await readFile4(resolve9(dirname6(resolve9(path2)), brief.product.src));
+      const brief = readBrief(JSON.parse(await readFile5(resolve9(path2), "utf8")));
+      const bytes = await readFile5(resolve9(dirname8(resolve9(path2)), brief.product.src));
       if (createHash2("sha256").update(bytes).digest("hex") !== brief.product.sha256) throw new Error("ASSET_HASH: Product image differs from the brief lock.");
-      const src = `assets/product${extname3(brief.product.src).toLowerCase()}`;
+      const src = `assets/product${extname5(brief.product.src).toLowerCase()}`;
       const { scene, authoring } = composePattern(brief, { type: "image", src, sha256: brief.product.sha256 });
       const assets = { [src]: bytes.toString("base64") };
-      const runtime = await readFile4(join10(resourceRoot, "standalone.js"), "utf8");
+      const runtime = await readFile5(join10(resourceRoot, "standalone.js"), "utf8");
       const html = createStandaloneHtml(scene, runtime, assets, "");
       return writeDelivery({ scene, assets, html, out: args.out, authoring });
     }
     case "study": {
       if (!path2) throw new Error("USAGE: Supply a study JSON path.");
-      const input = JSON.parse(await readFile4(resolve9(path2), "utf8"));
+      const input = JSON.parse(await readFile5(resolve9(path2), "utf8"));
       const scene = args.scene ? await readScene(args.scene) : void 0;
       assertStudy(input, scene);
       const report = studyReport(input, scene);
@@ -7534,28 +7262,37 @@ async function main() {
         );
       }
       if (args.command === "breakdown" && path2) {
-        const raw = JSON.parse(await readFile4(resolve9(path2), "utf8"));
-        if (raw && typeof raw === "object" && "source" in raw) return renderVideoBreakdown(resolve9(path2), args);
+        const raw = JSON.parse(await readFile5(resolve9(path2), "utf8"));
+        if (raw && typeof raw === "object" && "source" in raw) {
+          return renderVideoBreakdownFile(resolve9(path2), {
+            outPath: args.out ?? "",
+            ...args.browser ? { browser: args.browser } : {},
+            ...args.title ? { title: args.title } : {},
+            ...args.width !== void 0 ? { width: args.width } : {},
+            ...args.fps !== void 0 ? { fps: args.fps } : {},
+            resourceRoot
+          });
+        }
       }
       const scene = await readScene(path2);
       if (args.command === "sample") return { state: compileScene(scene).evaluate(args.frame ?? 0), lock: versionLock(scene) };
       const assets = await assetBytes(scene, resolve9(path2));
       if (args.command === "validate") return { valid: true, assetsVerified: Object.keys(assets).length, lock: versionLock(scene) };
       if (!args.out) throw new Error("USAGE: Supply --out <output path>.");
-      const [runtime, license] = await Promise.all([readFile4(join10(resourceRoot, "standalone.js"), "utf8"), readFile4(join10(resourceRoot, "OFL.txt"), "utf8")]);
+      const [runtime, license] = await Promise.all([readFile5(join10(resourceRoot, "standalone.js"), "utf8"), readFile5(join10(resourceRoot, "OFL.txt"), "utf8")]);
       const plan = args.command === "breakdown" ? breakdownPlan(scene, { width: Math.round(args.width ?? Math.min(960, scene.canvas.width)), ...args.title ? { title: args.title } : {} }) : void 0;
       if (plan && (plan.width < 160 || plan.width > 3840)) throw new Error("USAGE: --width must be 160\u20133840 px.");
       const html = createStandaloneHtml(scene, runtime, assets, args.command === "deliver" ? "" : license, plan ? { breakdown: plan } : {});
       if (args.command === "deliver") {
         const previous = args.previous ? await readScene(args.previous) : void 0;
-        const authoring = args.authoring ? JSON.parse(await readFile4(resolve9(args.authoring), "utf8")) : void 0;
+        const authoring = args.authoring ? JSON.parse(await readFile5(resolve9(args.authoring), "utf8")) : void 0;
         return writeDelivery({ scene, ...previous ? { previous } : {}, ...authoring !== void 0 ? { authoring } : {}, assets, html, out: args.out });
       }
       if (args.command === "breakdown") return renderBreakdown(scene, html, plan, args);
       if (args.command === "frames" || args.command === "render") {
         const size2 = { width: scene.canvas.width, height: scene.canvas.height };
         const transparent = Boolean(args.transparent);
-        const format = extname3(args.out).slice(1).toLowerCase();
+        const format = extname5(args.out).slice(1).toLowerCase();
         const encodeOptions = { ...args.quality !== void 0 ? { quality: args.quality } : {}, ...args.crf !== void 0 ? { crf: args.crf } : {} };
         if (args.command === "render") {
           if (!(format in videoFormats) || format === "gif") throw new Error("USAGE: render picks the format from --out: .mp4 (H.264), .mov (ProRes 4444) or .webm (VP9). GIF is written by breakdown.");
@@ -7566,7 +7303,7 @@ async function main() {
         }
         const browser = await findBrowser(args.browser);
         if (!browser) throw new Error("BROWSER_MISSING: frames and render draw in a Chrome, Chromium or Edge you already have. None was found; pass --browser <path> or set MOTIONFLUX_BROWSER_PATH.");
-        const work = await mkdtemp4(join10(tmpdir4(), "motionflux-render-"));
+        const work = await mkdtemp5(join10(tmpdir5(), "motionflux-render-"));
         const page = join10(work, "scene.html");
         try {
           await writeFile8(page, html);
@@ -7582,7 +7319,7 @@ async function main() {
             });
             return { directory: out, type: "png-sequence", pattern: "frame-%06d.png", frames: files.length, files: files.length <= 24 ? files : [files[0], "\u2026", files.at(-1)], ...size2, fps: scene.fps, alpha: transparent, videoDelivered: false, browser, lock: versionLock(scene) };
           }
-          await mkdir7(dirname6(out), { recursive: true });
+          await mkdir7(dirname8(out), { recursive: true });
           const all = parseFrames(void 0, scene.durationFrames);
           await encodeVideo(out, format, transparent, scene.fps, (write) => captureFrames(page, all, browser, transparent, (_frame, png) => write(png)), encodeOptions);
           const written = probeVideo(out);
@@ -7601,7 +7338,7 @@ async function main() {
             lock: versionLock(scene)
           };
         } finally {
-          await rm5(work, { recursive: true, force: true });
+          await rm6(work, { recursive: true, force: true });
         }
       }
       await save(args.out, html);

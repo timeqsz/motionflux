@@ -72,7 +72,7 @@ test('HTML stage init passes DOM audit and produces contact sheet + deterministi
     assert.equal(auditOut.ok, true);
     assert.equal(auditOut.result.passed, true, `unexpected errors: ${JSON.stringify(auditOut.result.issues)}`);
     assert.equal(auditOut.result.summary.errors, 0);
-    assert.ok(auditOut.result.summary.auditedFrames >= 4);
+    assert.ok(auditOut.result.summary.auditedFrames >= 3);
     const sheet = await readFile(contactPath);
     assert.equal(sheet.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'contact sheet must be valid PNG');
 
@@ -217,9 +217,43 @@ test('DOM auditor detects clipping, overlap, text overflow, broken image, and CS
   }
 });
 
-test('Stage + /__motionflux/atoms/studio.mjs renders 3D PBR CAD scene with HTML overlay, passes audit, and encodes cinema MP4', async () => {
+function makeTriangleGlb() {
+  const verts = new Float32Array([-0.5, -0.4, 0, 0.5, -0.4, 0, 0, 0.6, 0]);
+  const binRaw = Buffer.from(verts.buffer);
+  const binPad = (4 - (binRaw.length % 4)) % 4;
+  const binBuf = binPad ? Buffer.concat([binRaw, Buffer.alloc(binPad)]) : binRaw;
+  const jsonStr = JSON.stringify({
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    buffers: [{ byteLength: binRaw.length }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.length }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [-0.5, -0.4, 0], max: [0.5, 0.6, 0] }],
+  });
+  let jsonBuf = Buffer.from(jsonStr, 'utf8');
+  const jsonPad = (4 - (jsonBuf.length % 4)) % 4;
+  if (jsonPad) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(jsonPad, 0x20)]);
+  const total = 12 + 8 + jsonBuf.length + 8 + binBuf.length;
+  const out = Buffer.alloc(total);
+  out.writeUInt32LE(0x46546c67, 0);
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(total, 8);
+  out.writeUInt32LE(jsonBuf.length, 12);
+  out.writeUInt32LE(0x4e4f534a, 16);
+  jsonBuf.copy(out, 20);
+  const binOff = 20 + jsonBuf.length;
+  out.writeUInt32LE(binBuf.length, binOff);
+  out.writeUInt32LE(0x004e4942, binOff + 4);
+  binBuf.copy(out, binOff + 8);
+  return out;
+}
+
+test('Stage + /__motionflux/atoms/studio.mjs loads glTF & renders 3D scene with HTML overlay, passes audit, and encodes cinema MP4', async () => {
   const work = await mkdtemp(join(tmpdir(), 'motionflux-browser-studio3d-'));
   try {
+    await writeFile(join(work, 'tri.glb'), makeTriangleGlb());
     const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -235,20 +269,24 @@ test('Stage + /__motionflux/atoms/studio.mjs renders 3D PBR CAD scene with HTML 
 <body>
   <div id="stage" data-mf-stage>
     <canvas id="studio" width="640" height="360" data-mf-allow-bleed></canvas>
-    <div class="hud"><h1 data-mf-id="hud-title">CALIBRE 01</h1></div>
+    <div class="hud"><h1 data-mf-id="hud-title">STAGE 3D</h1></div>
   </div>
   <script type="module">
     import { createStage } from '/__motionflux/stage/runtime.mjs';
-    import { THREE, createStudioRig, createStudioBackdrop, createInvoluteGearGeometry } from '/__motionflux/atoms/studio.mjs';
+    import { THREE, RoundedBoxGeometry, createStudioRig, createStudioBackdrop, loadModel } from '/__motionflux/atoms/studio.mjs';
 
     const canvas = document.getElementById('studio');
     const studio = createStudioRig({ canvas, width: 640, height: 360, shadowBounds: 2.5, seed: 7 });
     studio.scene.add(createStudioBackdrop({ y: -0.6, radius: 7 }).mesh);
-    const gear = new THREE.Mesh(
-      createInvoluteGearGeometry({ teeth: 48, pitchRadius: 0.55, spokes: 5, thickness: 0.05 }),
-      studio.materials.roseGold,
+    const pedestal = new THREE.Mesh(
+      new RoundedBoxGeometry(0.9, 0.16, 0.9, 4, 0.03),
+      studio.materials.warmGold,
     );
-    studio.scene.add(gear);
+    pedestal.position.y = -0.35;
+    studio.scene.add(pedestal);
+    const asset = await loadModel('./tri.glb', { targetSize: 1.0, align: 'center' });
+    asset.group.position.y = 0.25;
+    studio.scene.add(asset.group);
     await studio.renderer.compileAsync(studio.scene, studio.camera);
 
     createStage({
@@ -258,9 +296,11 @@ test('Stage + /__motionflux/atoms/studio.mjs renders 3D PBR CAD scene with HTML 
       durationFrames: 12,
       scenes: [{ id: 'main', startFrame: 0, endFrame: 12 }],
       audio: [{ atFrame: 0, sfx: 'tick', gain: 0.4 }],
-      onFrame({ frame }) {
-        gear.rotation.y = frame * 0.06;
-        studio.camera.position.set(0, 1.1, 2.1);
+      onFrame({ frame, localTime }) {
+        asset.setTime(localTime);
+        pedestal.rotation.y = frame * 0.06;
+        asset.group.rotation.y = -frame * 0.06;
+        studio.camera.position.set(0, 1.1, 2.2);
         studio.camera.lookAt(0, 0, 0);
         studio.render({ frame });
       },
@@ -289,28 +329,67 @@ test('Stage + /__motionflux/atoms/studio.mjs renders 3D PBR CAD scene with HTML 
   }
 });
 
-test('Built-in commercial templates (saas-launch, hardware-3d, data-story) and direct Motion.md audit pass cleanly in Chrome', async () => {
-  const work = await mkdtemp(join(tmpdir(), 'motionflux-browser-templates-'));
+test('Blank init (2D & --3d) and custom multi-scene Motion.md audit pass cleanly in Chrome across 16:9 and 9:16', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'motionflux-browser-stage-'));
   try {
-    for (const tpl of ['saas-launch', 'hardware-3d', 'data-story']) {
-      const dir = join(work, tpl);
+    for (const [label, extraArgs] of [
+      ['blank-2d', []],
+      ['blank-3d', ['--3d']],
+    ]) {
+      const dir = join(work, label);
       execFileSync(
         process.execPath,
-        [cli, 'init', dir, '--template', tpl, '--width', '1280', '--height', '720', '--fps', '30', '--duration', '90'],
+        [cli, 'init', dir, '--width', '1280', '--height', '720', '--fps', '30', '--duration', '90', ...extraArgs],
         { encoding: 'utf8' },
       );
       const report = await stagePkg.auditStage(join(dir, 'index.html'), {
         motionfluxRoot: root,
       });
-      assert.equal(report.passed, true, `${tpl} failed audit: ${JSON.stringify(report.issues)}`);
+      assert.equal(report.passed, true, `${label} failed audit: ${JSON.stringify(report.issues)}`);
       assert.equal(report.summary.errors, 0);
     }
+
+    const mdPath = join(work, 'Custom.Motion.md');
+    await writeFile(
+      mdPath,
+      `---
+title: Custom Multi-Scene Stage
+width: 1920
+height: 1080
+fps: 30
+accent: #60a5fa
+theme: obsidian
+---
+
+## Scene hero: Launch Hook
+- duration: 1.0s
+- layout: hero
+- sfx: whoosh-soft@0f
+- headline: Deterministic Motion
+- subhead: Real HTML/CSS stage without canned templates.
+
+## Scene stage3d: Spatial Showcase
+- duration: 1.0s
+- layout: studio-3d
+- transition: wipe-left 10f
+- camera: orbit(-16deg -> 16deg, elevation: 20deg, distance: 2.8)
+- headline: General 3D Stage
+- subhead: Supports Three.js and external glTF assets.
+
+## Scene metrics: Verification
+- duration: 1.0s
+- layout: metrics
+- transition: slide-left 10f
+- headline: Audited Output
+- metrics: 60 FPS | Deterministic, 0 Errors | DOM Audit
+`,
+    );
 
     // Direct Motion.md audit via CLI at both 16:9 landscape AND 9:16 portrait (adaptive reframing, zero clipping/overlap)
     const mdAudit = JSON.parse(
       execFileSync(
         process.execPath,
-        [cli, 'audit', join(work, 'saas-launch', 'Motion.md'), '--frames', '0,31,34,63,66,85'],
+        [cli, 'audit', mdPath, '--frames', '5,15,34,45,64,78'],
         { encoding: 'utf8' },
       ),
     );
@@ -320,7 +399,7 @@ test('Built-in commercial templates (saas-launch, hardware-3d, data-story) and d
     const portraitAudit = JSON.parse(
       execFileSync(
         process.execPath,
-        [cli, 'audit', join(work, 'hardware-3d', 'Motion.md'), '--aspect', '9:16', '--frames', '0,25,65'],
+        [cli, 'audit', mdPath, '--aspect', '9:16', '--frames', '15,45,78'],
         { encoding: 'utf8' },
       ),
     );

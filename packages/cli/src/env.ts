@@ -1,8 +1,8 @@
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { access, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, extname, join } from 'node:path';
 
 const home = () => homedir();
 
@@ -37,13 +37,92 @@ const staticBrowserCandidates = (): string[] => [
 
 const pathBinaries = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'msedge'];
 
-/** Resolve a command name on PATH to its executable path, or undefined when absent. */
-export function resolveOnPath(binary: string): string | undefined {
-  const locator = process.platform === 'win32' ? 'where' : 'which';
-  const result = spawnSync(locator, [binary], { encoding: 'utf8' });
-  if (result.status !== 0) return undefined;
-  const first = result.stdout.split(/\r?\n/u).map((line) => line.trim()).find(Boolean);
-  return first || undefined;
+function isExecutableFileSync(filePath: string): boolean {
+  try {
+    if (!statSync(filePath).isFile()) return false;
+    accessSync(filePath, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function expandCandidateNames(binary: string): string[] {
+  if (process.platform !== 'win32' || extname(binary)) return [binary];
+  const rawExts = (process.env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((ext) => ext.trim().toLowerCase())
+    .filter(Boolean);
+  return [...rawExts.map((ext) => `${binary}${ext}`), binary];
+}
+
+/** Resolve a command name on PATH (or a supplied PATH string) to its executable path, or undefined when absent. */
+export function resolveOnPath(binary: string, pathEnv = process.env['PATH'] ?? ''): string | undefined {
+  const dirs = pathEnv.split(delimiter).map((dir) => dir.trim()).filter(Boolean);
+  const names = expandCandidateNames(binary);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = join(dir, name);
+      if (isExecutableFileSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function fallbackToolCandidates(binary: string): string[] {
+  const nodeDir = dirname(process.execPath);
+  if (binary === 'npx') {
+    return process.platform === 'win32'
+      ? [
+          join(nodeDir, 'npx.cmd'),
+          join(nodeDir, 'npx.exe'),
+          'C:\\Program Files\\nodejs\\npx.cmd',
+          ...(process.env['LOCALAPPDATA'] ? [join(process.env['LOCALAPPDATA'], 'Programs\\nodejs\\npx.cmd')] : []),
+          join(home(), 'scoop\\shims\\npx.cmd'),
+        ]
+      : [
+          join(nodeDir, 'npx'),
+          '/opt/homebrew/bin/npx',
+          '/usr/local/bin/npx',
+          '/home/linuxbrew/.linuxbrew/bin/npx',
+          '/usr/bin/npx',
+        ];
+  }
+  if (binary === 'brew') {
+    return ['/opt/homebrew/bin/brew', '/usr/local/bin/brew', '/home/linuxbrew/.linuxbrew/bin/brew'];
+  }
+  if (binary === 'winget') {
+    return process.env['LOCALAPPDATA']
+      ? [join(process.env['LOCALAPPDATA'], 'Microsoft\\WindowsApps\\winget.exe')]
+      : [];
+  }
+  if (binary === 'scoop') {
+    return [join(home(), 'scoop\\shims\\scoop.cmd'), join(home(), 'scoop\\shims\\scoop')];
+  }
+  if (binary === 'choco') {
+    return ['C:\\ProgramData\\chocolatey\\bin\\choco.exe'];
+  }
+  if (['apt-get', 'dnf', 'pacman', 'apk', 'sudo'].includes(binary)) {
+    return [`/usr/bin/${binary}`, `/bin/${binary}`, `/usr/sbin/${binary}`];
+  }
+  return [];
+}
+
+/**
+ * Resolve a CLI tool or package-manager binary across PATH and well-known system/user-space directories
+ * so GUI / MCP hosts with a minimal PATH still locate `npx`, `brew`, and system package managers.
+ */
+export function resolveToolBinary(
+  binary: string,
+  options: { pathEnv?: string; includeFallbacks?: boolean } = {},
+): string | undefined {
+  const fromPath = resolveOnPath(binary, options.pathEnv);
+  if (fromPath) return fromPath;
+  if (options.includeFallbacks === false) return undefined;
+  for (const candidate of fallbackToolCandidates(binary)) {
+    if (isExecutableFileSync(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 async function exists(path: string | undefined): Promise<boolean> {
@@ -127,7 +206,7 @@ export function discoverFfmpegSync(explicit?: string): string {
 export type PackageManager = 'brew' | 'apt' | 'dnf' | 'pacman' | 'apk' | 'winget' | 'scoop' | 'choco' | 'playwright';
 
 /** Detect available system and user-space package managers on the current host. */
-export function detectPackageManagers(): PackageManager[] {
+export function detectPackageManagers(options: { pathEnv?: string; includeFallbacks?: boolean } = {}): PackageManager[] {
   const checks: [PackageManager, string][] =
     process.platform === 'darwin'
       ? [
@@ -149,7 +228,7 @@ export function detectPackageManagers(): PackageManager[] {
             ['brew', 'brew'],
             ['playwright', 'npx'],
           ];
-  return checks.filter(([, bin]) => Boolean(resolveOnPath(bin))).map(([id]) => id);
+  return checks.filter(([, bin]) => Boolean(resolveToolBinary(bin, options))).map(([id]) => id);
 }
 
 export interface InstallStep {
@@ -274,10 +353,40 @@ export function buildInstallPlan(
   return { steps, blocked };
 }
 
+function buildSpawnEnv(extraDirs: string[]): NodeJS.ProcessEnv {
+  const current = (process.env['PATH'] ?? '').split(delimiter).filter(Boolean);
+  const additions = [
+    dirname(process.execPath),
+    ...extraDirs,
+    ...(process.platform === 'win32'
+      ? ['C:\\Program Files\\nodejs', 'C:\\ProgramData\\chocolatey\\bin', join(home(), 'scoop\\shims')]
+      : ['/opt/homebrew/bin', '/usr/local/bin', '/home/linuxbrew/.linuxbrew/bin', '/usr/bin', '/bin']),
+  ];
+  for (const dir of additions) {
+    if (dir && !current.includes(dir) && existsSync(dir)) current.push(dir);
+  }
+  return { ...process.env, PATH: current.join(delimiter) };
+}
+
 export async function runInstallStep(step: InstallStep): Promise<{ ok: boolean; code: number | null; output: string }> {
   const [cmd, ...rest] = step.argv;
+  const resolvedCmd = resolveToolBinary(cmd) ?? cmd;
+  let resolvedRest = rest;
+  const extraDirs = [dirname(resolvedCmd)];
+  if (cmd === 'sudo' && rest[0] === '-n' && rest[1]) {
+    const sub = resolveToolBinary(rest[1]);
+    if (sub) {
+      resolvedRest = ['-n', sub, ...rest.slice(2)];
+      extraDirs.push(dirname(sub));
+    }
+  }
+  const env = buildSpawnEnv(extraDirs);
   return new Promise((done) => {
-    const child = spawn(cmd, rest, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(resolvedCmd, resolvedRest, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env,
+      ...(process.platform === 'win32' && /\.(cmd|bat)$/iu.test(resolvedCmd) ? { shell: true } : {}),
+    });
     let log = '';
     child.stdout.on('data', (chunk: Buffer) => {
       log += chunk;

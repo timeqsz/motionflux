@@ -1,6 +1,6 @@
 {
   "name": "motionflux",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "atoms2d": 53,
   "files": [
     {
@@ -370,13 +370,13 @@
     },
     {
       "path": "atoms/studio.md",
-      "bytes": 8256,
-      "sha256": "af331efebc3c9ca01e24f71a06b0bd1cb9635a62b4108abed3721b07a0e94de9"
+      "bytes": 4778,
+      "sha256": "943f73419e4601ac22c1a738c2cdbd8fe4b7091fe88b02136a69f05d722f8b57"
     },
     {
       "path": "atoms/studio.mjs",
-      "bytes": 791802,
-      "sha256": "0a092d5c9ecc848d363c56ea8eb23962ba7ee84067859f125d70e066116d5409"
+      "bytes": 780373,
+      "sha256": "49bc50d52f460469c62e5aabe6e0aa5a9371e96fc34f1493c7066b02d3ac24ea"
     },
     {
       "path": "atoms/text.chars.md",
@@ -574,24 +574,29 @@
       "sha256": "c24a55883299dfc2cb4ca8c454f7caaa25f665d9e8d9c0250c1f1051e93829ed"
     },
     {
+      "path": "references/3d-stage.md",
+      "bytes": 2609,
+      "sha256": "80e8069e53b8b7724ab7e3dd52b7618828ec61f4771aa39da0a8d2a2dcb70757"
+    },
+    {
+      "path": "references/breakdown.md",
+      "bytes": 3428,
+      "sha256": "628fb4e0894a7df3445ce78610155baef2b8cab2f44c26ebed7d8bb32eba336f"
+    },
+    {
       "path": "references/install.md",
       "bytes": 4406,
       "sha256": "c72cd683cbe3098835c106ac25e8710b1b9cbf139a25e761849134387c7636fc"
     },
     {
       "path": "references/mcp.md",
-      "bytes": 3035,
-      "sha256": "d13d0c76825a178a076fa67c2750c235051a1eed6140486d31e105708d64123a"
+      "bytes": 3233,
+      "sha256": "59d27a52fee906a5089fcfd3016bd82c8682d602b0cc3397366ed6d53c1c04b7"
     },
     {
       "path": "references/motion-md.md",
-      "bytes": 5425,
-      "sha256": "09751c3acc66c42b468d1c446da1838308ab3785a7461988efa06e24f22aef2b"
-    },
-    {
-      "path": "references/physical-3d.md",
-      "bytes": 7056,
-      "sha256": "12c4460077410548e8e9d1b6e0a5d5a68ff0566d8a25a7e7bc15718b66d34ee8"
+      "bytes": 5322,
+      "sha256": "b8cd543e22ffcaeaa6e13e42ac9e5f128793d74cbb734c510133b28aace46119"
     },
     {
       "path": "references/three-license.txt",
@@ -600,28 +605,43 @@
     },
     {
       "path": "scripts/env.ps1",
-      "bytes": 2788,
-      "sha256": "270d2cb9e4f6b9a6fbe4c04dcac031c2b0eabff32cadf0172fe9787734b57864"
+      "bytes": 3636,
+      "sha256": "22c2b2c055b418b8112dfaa2c4f845ac3036d3084b71f761c6de706ab832ee5e"
     },
     {
       "path": "scripts/env.sh",
-      "bytes": 4668,
-      "sha256": "cbe0935512fa0f61de4c2bb96dd801c332290ce49bb42d2cfd1a2ca1e4e71602"
+      "bytes": 5023,
+      "sha256": "46e040c66d36c71fb69af1d94e5bc8380d739a500be20106a75d633a91621bfe"
     },
     {
       "path": "scripts/motion.mjs",
-      "bytes": 347443,
-      "sha256": "6bea8c8f8074a9425f4d86a4736a318ecc0f0731fcaecbb616581c2acc2e2bee"
+      "bytes": 332298,
+      "sha256": "c1a45228f54829ecdccc60937046aff7051403bfff4159ac5999d46b588defaf"
+    },
+    {
+      "path": "scripts/resources/breakdown-panel.js",
+      "bytes": 4355,
+      "sha256": "2fe8872035d6ee036f17ee6798848d58d18fd4ed9303fe4f97d52090631633cc"
+    },
+    {
+      "path": "scripts/resources/OFL.txt",
+      "bytes": 4301,
+      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+    },
+    {
+      "path": "scripts/resources/standalone.js",
+      "bytes": 140689,
+      "sha256": "a63c05c76ef740d2c6ea3ca718e87e84be16aa23b93ca2dae2f1f2849144de97"
     },
     {
       "path": "SKILL.md",
-      "bytes": 6885,
-      "sha256": "2c49cf84701b16c7fc44a8731ada419f25263d3238885e29d6a5ef3c73d784a9"
+      "bytes": 6708,
+      "sha256": "8931bf86a537823abbfeb148e8ee8ecc2ed058b063df09fbe35ab8a917a49ff5"
     },
     {
       "path": "stage/README.md",
-      "bytes": 7295,
-      "sha256": "4b3e95b724b05f191f2cbcc1e29bba719f3cf857fb32ce6b4cc52d3275830d81"
+      "bytes": 7357,
+      "sha256": "32ae110aff261560b3d537d3518c90bc88f2aa9a9b2b356c78244fda349d7d60"
     },
     {
       "path": "stage/runtime.mjs",
@@ -636,7 +656,7 @@
     {
       "path": "VERSION.json",
       "bytes": 161,
-      "sha256": "35c436f5f50360a695dab4bfdd1f85a61f375e855f3e1a1f2d3012d2007fff77"
+      "sha256": "4632b9c78a0bbde97b7204a7f4e061f2ebcc3dc4dcfa2797581c3d6063cf35f4"
     }
   ]
 }

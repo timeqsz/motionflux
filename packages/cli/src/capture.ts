@@ -403,7 +403,7 @@ export async function encodeVideo(out: string, format: VideoFormat, transparent:
 }
 /** Read back what was actually written. Returns undefined when ffprobe is not available. */
 export function probeVideo(path: string): VideoReport | undefined {
-  const probe = (process.env.MOTIONFLUX_FFMPEG_PATH ?? 'ffmpeg').replace(/ffmpeg(\.exe)?$/u, 'ffprobe$1');
+  const probe = ffmpegPath().replace(/ffmpeg(\.exe)?$/u, 'ffprobe$1');
   const result = spawnSync(probe, ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
     'stream=codec_name,pix_fmt,width,height,nb_read_frames,r_frame_rate:stream_tags=alpha_mode:format=duration', '-of', 'json', path], { encoding: 'utf8' });
   if (result.status !== 0) return undefined;

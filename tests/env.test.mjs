@@ -108,6 +108,74 @@ test('CLI doctor (all), CLI setup (dry-run) and scripts/env.sh report structured
   }
 });
 
+test('detectPackageManagers and CLI setup locate npx/brew under stripped GUI/MCP PATH and env.sh plan matches install', async () => {
+  const { detectPackageManagers, resolveToolBinary } = await loadEnv();
+  assert.deepEqual(detectPackageManagers({ pathEnv: '/nonexistent-motionflux-path', includeFallbacks: false }), []);
+
+  const strippedManagers = detectPackageManagers({ pathEnv: '/nonexistent-motionflux-path', includeFallbacks: true });
+  assert.ok(
+    strippedManagers.includes('playwright'),
+    `Expected playwright (npx next to node) under stripped PATH; got ${JSON.stringify(strippedManagers)}`,
+  );
+  assert.ok(resolveToolBinary('npx', { pathEnv: '/nonexistent-motionflux-path', includeFallbacks: true }));
+
+  const strippedSetup = JSON.parse(
+    execFileSync(process.execPath, ['scripts/motion.mjs', 'setup', '--target', 'browser', '--browser', '/nonexistent/chrome'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin:/bin' },
+    }),
+  );
+  assert.equal(strippedSetup.ok, true);
+  assert.equal(strippedSetup.result.blocked ?? undefined, undefined);
+  assert.ok(strippedSetup.result.steps.length === 1, 'Browser setup plan succeeds even under minimal GUI/MCP PATH');
+
+  if (process.platform !== 'win32') {
+    const tempBin = await mkdtemp(join(tmpdir(), 'motionflux-env-sh-'));
+    try {
+      const brewStub = join(tempBin, 'brew');
+      await writeFile(brewStub, '#!/bin/sh\nexit 0\n');
+      await chmod(brewStub, 0o755);
+
+      assert.deepEqual(detectPackageManagers({ pathEnv: tempBin, includeFallbacks: false }), ['brew']);
+
+      // Simulate bare machine without node on PATH; verify env.sh plan matches install_node22's `brew install node`
+      const bareEnv = {
+        ...process.env,
+        MOTIONFLUX_NO_PATH_FALLBACK: '1',
+        PATH: `${tempBin}:/usr/bin:/bin`,
+      };
+      // Only assert bootstrap output when /usr/bin and /bin do not themselves contain node >= 22
+      const systemHasNode22 = (() => {
+        try {
+          const major = Number(
+            execFileSync('/bin/sh', ['-c', 'node -p "process.versions.node.split(\".\")[0]"'], {
+              env: bareEnv,
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'ignore'],
+            }).trim(),
+          );
+          return major >= 22;
+        } catch {
+          return false;
+        }
+      })();
+      if (!systemHasNode22) {
+        const brewPlan = JSON.parse(execFileSync('/bin/sh', ['scripts/env.sh', 'plan'], { env: bareEnv, encoding: 'utf8' }));
+        assert.equal(brewPlan.ok, true);
+        assert.equal(brewPlan.result.bootstrapCommand, 'brew install node');
+
+        const fnmStub = join(tempBin, 'fnm');
+        await writeFile(fnmStub, '#!/bin/sh\nexit 0\n');
+        await chmod(fnmStub, 0o755);
+        const fnmPlan = JSON.parse(execFileSync('/bin/sh', ['scripts/env.sh', 'plan'], { env: bareEnv, encoding: 'utf8' }));
+        assert.equal(fnmPlan.result.bootstrapCommand, 'fnm install 22 && fnm use 22 && fnm default 22');
+      }
+    } finally {
+      await rm(tempBin, { recursive: true, force: true });
+    }
+  }
+});
+
 test('discoverFfmpegSync and virtual Stage resource resolver handle explicit paths and /__motionflux/ mounts', async () => {
   const { discoverFfmpegSync } = await loadEnv();
   assert.equal(discoverFfmpegSync('/custom/bin/ffmpeg'), '/custom/bin/ffmpeg');

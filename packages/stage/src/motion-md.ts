@@ -13,8 +13,6 @@ export type MotionSceneLayout =
   | 'studio-3d'
   | 'closing';
 
-export type StudioRigPreset = 'watch' | 'hardware' | 'optics';
-
 export type MotionTheme = 'obsidian' | 'slate' | 'ivory';
 
 export type AspectPreset = '16:9' | '9:16' | '1:1' | '4:5';
@@ -84,7 +82,7 @@ export interface MotionMdScene extends StageScene {
   durationFrames: number;
   durationSec: number;
   layout: MotionSceneLayout;
-  rig?: StudioRigPreset;
+  model?: string;
   cameraSpec: CameraSpec;
   eyebrow?: string;
   headline: string;
@@ -402,22 +400,8 @@ export function parseMotionMd(
     }
     const layout: MotionSceneLayout = MOTION_LAYOUTS.includes(rawLayout) ? rawLayout : 'hero';
 
-    const rawRig = getOne('rig')?.toLowerCase();
-    let rig: StudioRigPreset | undefined;
-    if (rawRig !== undefined) {
-      if (rawRig === 'watch' || rawRig === 'hardware' || rawRig === 'optics') {
-        rig = rawRig;
-      } else {
-        diagnostics.push({
-          severity: 'error',
-          code: 'INVALID_RIG',
-          sceneId,
-          message: `Scene "${sceneId}" has unknown 3D rig "${rawRig}". Valid rigs: watch, hardware, optics.`,
-        });
-      }
-    } else if (layout === 'studio-3d') {
-      rig = 'watch';
-    }
+    const modelRaw = getOne('model');
+    const model = modelRaw && modelRaw.toLowerCase() !== 'none' ? modelRaw : undefined;
 
     let transitionIn: SceneTransition | undefined;
     const transRaw = getOne('transition');
@@ -539,7 +523,7 @@ export function parseMotionMd(
       durationFrames,
       durationSec,
       layout,
-      ...(rig ? { rig } : {}),
+      ...(model ? { model } : {}),
       ...(transitionIn ? { transitionIn } : {}),
       ...(cameraRaw ? { camera: cameraRaw } : {}),
       cameraSpec,
@@ -560,7 +544,7 @@ export function parseMotionMd(
     throw new MotionMdValidationError(diagnostics);
   }
 
-  const usesStudio3D = scenes.some((s) => s.layout === 'studio-3d' || Boolean(s.rig));
+  const usesStudio3D = scenes.some((s) => s.layout === 'studio-3d' || Boolean(s.model));
   return {
     specVersion: 'motion-md-1',
     title,
@@ -656,7 +640,7 @@ function renderSceneMarkup(scene: MotionMdScene): string {
       ? scene.items
       : [
           { title: 'HTML / CSS / SVG Stage', detail: 'Modern typography, flexbox/grid, and deterministic seeking.' },
-          { title: 'Physical 3D Studio', detail: 'Involute CAD mechanics, brushed metals, and AR sapphire optics.' },
+          { title: '3D Stage & glTF', detail: 'Optional Three.js studio lighting and .glb/.gltf model loading.' },
           { title: 'Automated Visual Audit', detail: 'WCAG contrast, clipping, overflow, and collision checks.' },
         ]
     )
@@ -736,7 +720,6 @@ export function compileMotionMdToHtml(
   const uiScale = Number(Math.min(1, Math.min(doc.width, doc.height) / 700).toFixed(4));
   const rigX = isVerticalLayout ? 0 : 0.56;
   const rigY = isVerticalLayout ? 0.34 : -0.02;
-  const opticsY = isVerticalLayout ? 0.36 : 0.04;
   const minStudioDist = isVerticalLayout ? 3.25 : 2.6;
   const defaultStudioDist = isVerticalLayout ? 3.35 : 2.75;
 
@@ -789,7 +772,7 @@ export function compileMotionMdToHtml(
   const sceneDriverData = doc.scenes.map((s) => ({
     id: s.id,
     layout: s.layout,
-    rig: s.rig ?? null,
+    model: s.model ?? null,
     cameraSpec: s.cameraSpec,
   }));
 
@@ -800,11 +783,7 @@ export function compileMotionMdToHtml(
       RoundedBoxGeometry,
       createStudioRig,
       createStudioBackdrop,
-      createInvoluteGearGeometry,
-      createSpiralSpringGeometry,
-      createKnurledCylinderGeometry,
-      createIrisBladeGeometry,
-      createOpticalLensGeometry,
+      loadModel,
     } from '${studioImport}';
 
     const studioCanvas = document.getElementById('mf-studio-canvas');
@@ -816,176 +795,80 @@ export function compileMotionMdToHtml(
       seed: 42,
       accentColor: parseInt('${doc.accent.slice(1)}', 16),
     });
-    studio.bloomPass.strength = 0.18;
-    studio.bloomPass.threshold = 0.94;
     const backdrop = createStudioBackdrop({ y: -0.68, radius: 9.5 });
     studio.scene.add(backdrop.mesh);
 
-    const rigGroups = {
-      watch: new THREE.Group(),
-      hardware: new THREE.Group(),
-      optics: new THREE.Group(),
+    const buildPlaceholder = () => {
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(
+        new RoundedBoxGeometry(1.36, 0.08, 1.04, 4, 0.025),
+        studio.materials.anodizedDark,
+      );
+      base.position.y = -0.34;
+      base.receiveShadow = true;
+      base.castShadow = true;
+      const body = new THREE.Mesh(
+        new RoundedBoxGeometry(0.92, 0.58, 0.92, 4, 0.06),
+        studio.materials.brushedMetal,
+      );
+      body.position.y = 0.02;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      g.add(base, body);
+      return { group: g, body };
     };
-    studio.scene.add(rigGroups.watch, rigGroups.hardware, rigGroups.optics);
 
-    // 1. Watch Calibre Rig (exact involute gear mesh d = R1 + R2, ruby jewels, titanium bridge & hairspring)
-    const basePlate = new THREE.Mesh(new RoundedBoxGeometry(1.58, 0.08, 1.24, 4, 0.025), studio.materials.obsidian);
-    basePlate.position.y = -0.12;
-    basePlate.receiveShadow = true;
-    const mainWheel = new THREE.Mesh(
-      createInvoluteGearGeometry({ teeth: 60, pitchRadius: 0.44, spokes: 5, thickness: 0.045 }),
-      studio.materials.roseGold,
-    );
-    mainWheel.position.set(-0.14, 0, 0);
-    mainWheel.castShadow = true;
-    const pinion = new THREE.Mesh(
-      createInvoluteGearGeometry({ teeth: 30, pitchRadius: 0.22, spokes: 0, thickness: 0.058 }),
-      studio.materials.brushedSteel,
-    );
-    pinion.position.set(-0.14 + 0.44 + 0.22, 0.008, 0);
-    pinion.castShadow = true;
-    const jewelMain = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.068, 32), studio.materials.rubyJewel);
-    jewelMain.position.set(-0.14, 0.036, 0);
-    const jewelPin = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.068, 32), studio.materials.rubyJewel);
-    jewelPin.position.set(0.52, 0.038, 0);
-    const screwL = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.095, 24), studio.materials.bluedSteel);
-    screwL.position.set(-0.38, 0.06, -0.18);
-    const screwR = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.095, 24), studio.materials.bluedSteel);
-    screwR.position.set(0.62, 0.06, 0.16);
-    const hairspring = new THREE.Mesh(
-      createSpiralSpringGeometry({ turns: 5.5, innerRadius: 0.045, outerRadius: 0.19, height: 0.018 }),
-      studio.materials.bluedSteel,
-    );
-    hairspring.position.set(-0.46, 0.055, 0.28);
-    const bridge = new THREE.Mesh(new RoundedBoxGeometry(1.12, 0.032, 0.19, 3, 0.01), studio.materials.titanium);
-    bridge.position.set(0.12, 0.078, -0.01);
-    bridge.rotation.y = -0.32;
-    bridge.castShadow = true;
-    rigGroups.watch.add(basePlate, mainWheel, pinion, jewelMain, jewelPin, screwL, screwR, hairspring, bridge);
-    rigGroups.watch.position.set(${rigX}, ${rigY}, 0);
-    rigGroups.watch.rotation.set(0.28, -0.22, 0.04);
-
-    // 2. CNC Industrial Hardware Rig (anodized deck, 72-flute knurled encoder & damped keycaps)
-    const deck = new THREE.Mesh(new RoundedBoxGeometry(1.56, 0.16, 1.12, 4, 0.04), studio.materials.obsidian);
-    deck.position.y = -0.16;
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.055, 48), studio.materials.roseGold);
-    collar.position.set(0.28, -0.05, -0.12);
-    const encoder = new THREE.Mesh(
-      createKnurledCylinderGeometry({ radius: 0.27, height: 0.25, grooves: 72 }),
-      studio.materials.titanium,
-    );
-    encoder.position.set(0.28, 0.08, -0.12);
-    encoder.castShadow = true;
-    const keycaps = [0, 1, 2].map((k) => {
-      const cap = new THREE.Mesh(
-        new RoundedBoxGeometry(0.29, 0.11, 0.29, 4, 0.028),
-        k === 0 ? studio.materials.vermilionLacquer : studio.materials.brushedSteel,
-      );
-      cap.position.set(-0.44 + k * 0.35, -0.03, 0.22);
-      cap.castShadow = true;
-      rigGroups.hardware.add(cap);
-      return cap;
-    });
-    rigGroups.hardware.add(deck, collar, encoder);
-    rigGroups.hardware.position.set(${rigX}, ${rigY}, 0);
-    rigGroups.hardware.rotation.set(0.24, -0.2, 0);
-
-    // 3. Hollow Machined Cinema Optical Iris & AR Meniscus Lens Rig
-    const barrelShape = new THREE.Shape();
-    const outerTeeth = 72;
-    for (let i = 0; i <= outerTeeth * 2; i++) {
-      const a = (i / (outerTeeth * 2)) * Math.PI * 2;
-      const r = i % 2 === 0 ? 0.62 : 0.595;
-      if (i === 0) barrelShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      else barrelShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    const sceneSubjects = new Map();
+    for (const d of ${JSON.stringify(sceneDriverData.filter((s) => s.layout === 'studio-3d' || s.model))}) {
+      const group = new THREE.Group();
+      group.position.set(${rigX}, ${rigY}, 0);
+      group.visible = false;
+      studio.scene.add(group);
+      let loaded = null;
+      let placeholder = null;
+      if (d.model) {
+        try {
+          loaded = await loadModel(d.model, { targetSize: 1.5, align: 'center' });
+          group.add(loaded.group);
+        } catch {
+          placeholder = buildPlaceholder();
+          group.add(placeholder.group);
+        }
+      } else {
+        // Default neutral geometric placeholder; specify '- model: ./asset.glb' in Motion.md or replace with custom Three.js meshes.
+        placeholder = buildPlaceholder();
+        group.add(placeholder.group);
+      }
+      sceneSubjects.set(d.id, { group, loaded, placeholder });
     }
-    const boreHole = new THREE.Path();
-    boreHole.absarc(0, 0, 0.43, 0, Math.PI * 2, true);
-    barrelShape.holes.push(boreHole);
-    const barrelGeo = new THREE.ExtrudeGeometry(barrelShape, {
-      depth: 0.22,
-      bevelEnabled: true,
-      bevelThickness: 0.018,
-      bevelSize: 0.014,
-      bevelSegments: 3,
-      curveSegments: 48,
-    });
-    barrelGeo.center();
-    const barrel = new THREE.Mesh(barrelGeo, studio.materials.obsidian);
-    const retainingRing = new THREE.Mesh(new THREE.TorusGeometry(0.445, 0.018, 24, 96), studio.materials.roseGold);
-    retainingRing.position.z = 0.115;
-    const rearMountRing = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.022, 20, 72), studio.materials.brass);
-    rearMountRing.position.z = -0.09;
-    const sensorChamber = new THREE.Mesh(new THREE.CircleGeometry(0.42, 64), studio.materials.titanium);
-    sensorChamber.position.z = -0.11;
-    const irisGroup = new THREE.Group();
-    irisGroup.position.z = 0.02;
-    const bladeCount = 11;
-    const irisBlades = Array.from({ length: bladeCount }, (_, b) => {
-      const pivot = new THREE.Group();
-      const angle = (b / bladeCount) * Math.PI * 2;
-      pivot.position.set(Math.cos(angle) * 0.39, Math.sin(angle) * 0.39, b * 0.0022);
-      pivot.rotation.z = angle + 0.52;
-      const leaf = new THREE.Mesh(
-        createIrisBladeGeometry({ innerRadius: 0.13, outerRadius: 0.39, thickness: 0.008 }),
-        b % 2 === 0 ? studio.materials.brushedSteel : studio.materials.titanium,
-      );
-      leaf.position.set(-0.19, 0, 0);
-      pivot.add(leaf);
-      irisGroup.add(pivot);
-      return { pivot, baseAngle: angle };
-    });
-    const frontLens = new THREE.Mesh(
-      createOpticalLensGeometry({ radius: 0.43, edgeThickness: 0.05, frontSag: 0.09, backSag: -0.025 }),
-      studio.materials.arGlass,
-    );
-    frontLens.rotation.x = Math.PI / 2;
-    frontLens.position.z = 0.12;
-    rigGroups.optics.add(barrel, retainingRing, rearMountRing, sensorChamber, irisGroup, frontLens);
-    rigGroups.optics.position.set(${isVerticalLayout ? 0 : 0.58}, ${opticsY}, 0);
-    rigGroups.optics.rotation.set(-0.44, -0.26, 0.06);
 
     await studio.renderer.compileAsync(studio.scene, studio.camera);
 
-    function updateStudio3D(frame, localProgress, spec, rigName) {
-      const activeRig = rigName || 'watch';
-      rigGroups.watch.visible = activeRig === 'watch';
-      rigGroups.hardware.visible = activeRig === 'hardware';
-      rigGroups.optics.visible = activeRig === 'optics';
-
-      if (activeRig === 'watch') {
-        const omega = frame * 0.014;
-        mainWheel.rotation.y = omega;
-        pinion.rotation.y = -omega * (60 / 30) + Math.PI / 30;
-        const pulse = 1 + Math.sin(frame * 0.22) * 0.035;
-        hairspring.scale.set(pulse, 1, pulse);
-      } else if (activeRig === 'hardware') {
-        encoder.rotation.y = frame * 0.025;
-        keycaps.forEach((cap, idx) => {
-          const trigger = Math.max(0, localProgress * 3 - idx * 0.55);
-          const press = trigger > 0 && trigger < 1 ? Math.sin(trigger * Math.PI) * 0.055 : 0;
-          cap.position.y = -0.03 - press;
-        });
-      } else if (activeRig === 'optics') {
-        const closeAmt = Math.sin(localProgress * Math.PI) * 0.34;
-        irisBlades.forEach(({ pivot, baseAngle }) => {
-          pivot.rotation.z = baseAngle + 0.42 + closeAmt;
-        });
-        barrel.rotation.z = frame * 0.006;
+    function updateStudio3D(frame, localTime, localProgress, spec, sceneId) {
+      for (const [id, entry] of sceneSubjects.entries()) {
+        const active = id === sceneId;
+        entry.group.visible = active;
+        if (!active) continue;
+        if (entry.loaded) {
+          entry.loaded.setTime(localTime);
+        } else if (entry.placeholder) {
+          entry.placeholder.body.rotation.y = localProgress * Math.PI * 0.45;
+        }
       }
 
-      const azDeg = lerp(spec.fromAzimuthDeg, spec.toAzimuthDeg, easeInOutCubic(localProgress));
+      const t = easeInOutCubic(localProgress);
+      const azDeg = lerp(spec.fromAzimuthDeg, spec.toAzimuthDeg, t);
       const az = (azDeg * Math.PI) / 180;
-      const el = ((spec.elevationDeg || 22) * Math.PI) / 180;
-      const dist = Math.max(${minStudioDist}, spec.distance || ${defaultStudioDist});
+      const el = ((spec.elevationDeg || 20) * Math.PI) / 180;
+      const zoomFactor = spec.mode === 'push-in' ? 1 / Math.max(0.5, lerp(spec.zoomFrom, spec.zoomTo, t)) : 1;
+      const dist = Math.max(${minStudioDist}, (spec.distance || ${defaultStudioDist}) * zoomFactor);
+      const panX = spec.mode === 'pan' ? lerp(-0.35, 0.35, t) : 0;
       studio.camera.position.set(
-        Math.sin(az) * Math.cos(el) * dist,
+        panX + Math.sin(az) * Math.cos(el) * dist,
         Math.sin(el) * dist,
         Math.cos(az) * Math.cos(el) * dist,
       );
-      studio.camera.lookAt(0, -0.02, 0);
+      studio.camera.lookAt(panX * 0.4, -0.02, 0);
       studio.render({ frame });
     }
     `
@@ -1340,9 +1223,9 @@ export function compileMotionMdToHtml(
         }
         ${
           doc.usesStudio3D
-            ? `if (driver && (driver.layout === 'studio-3d' || driver.rig)) {
+            ? `if (driver && (driver.layout === 'studio-3d' || driver.model)) {
           studioCanvas.style.opacity = '1';
-          updateStudio3D(frame, localProgress, driver.cameraSpec, driver.rig);
+          updateStudio3D(frame, localTime, localProgress, driver.cameraSpec, driver.id);
         } else if (!stage.querySelector('.mf-layout-studio[data-mf-active="true"]')) {
           studioCanvas.style.opacity = '0';
         }`

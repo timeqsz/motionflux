@@ -18,19 +18,32 @@ const loadCapture = async () => {
   return import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
 };
 
-test('atoms/studio.mjs ships as a zero-import standalone module with documentation and deterministic textures', async () => {
+test('atoms/studio.mjs ships as a zero-import general-purpose 3D Stage helper with glTF support', async () => {
   const source = await readFile('atoms/studio.mjs', 'utf8');
   assert.doesNotMatch(source, /^\s*import\s|\brequire\(/mu, 'atoms/studio.mjs must stand alone with no external imports');
 
   const doc = await readFile('atoms/studio.md', 'utf8');
-  for (const symbol of ['createStudioRig', 'createStudioMaterials', 'projectedBounds', 'drawSmokedGlass', 'mountHost', '--quality cinema']) {
+  for (const symbol of ['createStudioRig', 'loadModel', 'GLTFLoader', 'createStudioMaterials', 'projectedBounds', 'drawSmokedGlass', 'mountHost', '--quality cinema']) {
     assert.ok(doc.includes(symbol), `atoms/studio.md documents ${symbol}`);
   }
 
   const studio = await import(new URL('../atoms/studio.mjs', import.meta.url).href);
   assert.equal(typeof studio.THREE.Scene, 'function');
   assert.equal(typeof studio.RoundedBoxGeometry, 'function');
-  assert.equal(studio.createPhysicalStudio, studio.createStudioRig);
+  assert.equal(typeof studio.GLTFLoader, 'function');
+  assert.equal(typeof studio.loadModel, 'function');
+
+  for (const removed of [
+    'createInvoluteGearGeometry',
+    'createEscapeWheelGeometry',
+    'createSpiralSpringGeometry',
+    'createKnurledCylinderGeometry',
+    'createIrisBladeGeometry',
+    'createOpticalLensGeometry',
+    'createPhysicalStudio',
+  ]) {
+    assert.equal(studio[removed], undefined, `Narrow mechanical CAD preset ${removed} must be removed`);
+  }
 
   const a1 = studio.createBrushedMetalData(77, 32);
   const a2 = studio.createBrushedMetalData(77, 32);
@@ -42,48 +55,24 @@ test('atoms/studio.mjs ships as a zero-import standalone module with documentati
   const c2 = studio.createBeadBlastedData(202, 32);
   assert.deepEqual(c1, c2, 'Bead-blasted map must be 100% deterministic for the same seed');
 
-  const materials = studio.createStudioMaterials({ seed: 101, textureSize: 64, accentColor: 0xd9381e });
+  const materials = studio.createStudioMaterials({ seed: 101, textureSize: 64, accentColor: 0x60a5fa });
   assert.ok(
-    materials.obsidian &&
-      materials.titanium &&
+    materials.matteDark &&
+      materials.matteLight &&
+      materials.anodizedDark &&
+      materials.brushedMetal &&
       materials.brushedSteel &&
-      materials.roseGold &&
-      materials.brass &&
-      materials.bluedSteel &&
-      materials.rubyJewel &&
-      materials.arGlass &&
       materials.chrome &&
-      materials.opticalGlass &&
-      materials.vermilionLacquer,
+      materials.warmGold &&
+      materials.glass &&
+      materials.frostedGlass &&
+      materials.emissiveAccent &&
+      materials.emissiveNeutral,
   );
-  assert.equal(materials.titanium.clearcoat, 0, 'Bare brushed titanium must not use plastic clearcoat varnish');
-  assert.ok(materials.titanium.anisotropy > 0.5, 'Brushed titanium uses physical anisotropy');
-  assert.ok(materials.titanium.normalMap, 'Brushed titanium includes tangent-space Sobel normalMap');
+  assert.equal(materials.brushedMetal.clearcoat, 0, 'Bare brushed metal must not use plastic clearcoat varnish');
+  assert.ok(materials.brushedMetal.anisotropy > 0.5, 'Brushed metal uses physical anisotropy');
+  assert.ok(materials.brushedMetal.normalMap, 'Brushed metal includes tangent-space Sobel normalMap');
   materials.dispose();
-
-  const gear = studio.createInvoluteGearGeometry({ teeth: 48, pitchRadius: 0.48, spokes: 5, thickness: 0.04 });
-  assert.ok(gear.attributes.position.count > 300, 'Involute spoked gear produces rich bevelled geometry');
-  gear.dispose();
-
-  const esc = studio.createEscapeWheelGeometry({ teeth: 15, outerRadius: 0.25 });
-  assert.ok(esc.attributes.position.count > 100, 'Escape wheel produces club-tooth geometry');
-  esc.dispose();
-
-  const spring = studio.createSpiralSpringGeometry({ turns: 5.5, innerRadius: 0.04, outerRadius: 0.14 });
-  assert.ok(spring.attributes.position.count > 400 && spring.attributes.normal, 'Spiral hairspring produces ribbon geometry with normals');
-  spring.dispose();
-
-  const knurl = studio.createKnurledCylinderGeometry({ radius: 0.2, height: 0.24, grooves: 64 });
-  assert.ok(knurl.attributes.position.count > 200, 'Knurled cylinder produces micro-fluted geometry');
-  knurl.dispose();
-
-  const blade = studio.createIrisBladeGeometry({ innerRadius: 0.12, outerRadius: 0.36 });
-  assert.ok(blade.attributes.position.count > 60, 'Iris blade produces crescent aperture leaf');
-  blade.dispose();
-
-  const lens = studio.createOpticalLensGeometry({ radius: 0.42, edgeThickness: 0.08, frontSag: 0.09, backSag: -0.03 });
-  assert.ok(lens.attributes.position.count > 200, 'Optical lens produces spherical meniscus lathe geometry');
-  lens.dispose();
 });
 
 test('projectedBounds projects bevelled 3D meshes into canvas pixels and culls hidden or behind-camera objects', async () => {

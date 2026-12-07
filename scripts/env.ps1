@@ -23,6 +23,18 @@ function Get-NodeMajor {
   }
 }
 
+function Get-NodeInstallHint {
+  if (Get-Command winget -ErrorAction SilentlyContinue) {
+    return "winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements"
+  } elseif (Get-Command scoop -ErrorAction SilentlyContinue) {
+    return "scoop install nodejs-lts"
+  } elseif (Get-Command choco -ErrorAction SilentlyContinue) {
+    return "choco install nodejs-lts -y"
+  } else {
+    return "Install Node.js >= 22 from https://nodejs.org/"
+  }
+}
+
 function Install-Node22 {
   if ((Get-NodeMajor) -ge 22) { return }
   if (Get-Command winget -ErrorAction SilentlyContinue) {
@@ -33,6 +45,11 @@ function Install-Node22 {
     & choco install nodejs-lts -y
   } else {
     Write-Output '{"ok":false,"error":{"code":"NODE_INSTALLER_MISSING","message":"Node.js >= 22 is missing and neither winget, scoop nor choco was found."}}'
+    exit 1
+  }
+  $installedMajor = Get-NodeMajor
+  if ($installedMajor -lt 22) {
+    Write-Output ("{""ok"":false,""error"":{""code"":""NODE_VERSION_TOO_OLD"",""message"":""Installed Node.js major version is $installedMajor; Node.js >= 22 is required.""}}")
     exit 1
   }
 }
@@ -46,12 +63,13 @@ switch ($Action) {
       exit $LASTEXITCODE
     }
     $hasFf = [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue)
+    $hint = Get-NodeInstallHint
     $out = @{
       ok = $true
       result = @{
         backend = "bootstrap"
         available = $false
-        node = @{ available = $false; detectedMajor = $Major; required = ">=22"; installCommand = "winget install --id OpenJS.NodeJS.LTS -e" }
+        node = @{ available = $false; detectedMajor = $Major; required = ">=22"; installCommand = $hint }
         ffmpeg = @{ available = $hasFf }
         hint = "Run: powershell -ExecutionPolicy Bypass -File scripts/env.ps1 install"
       }
@@ -67,7 +85,17 @@ switch ($Action) {
         exit $LASTEXITCODE
       }
     } else {
-      Write-Output '{"ok":true,"result":{"applied":false,"alreadyReady":false,"missing":["node"],"bootstrapCommand":"winget install --id OpenJS.NodeJS.LTS -e"}}'
+      $hint = Get-NodeInstallHint
+      $planOut = @{
+        ok = $true
+        result = @{
+          applied = $false
+          alreadyReady = $false
+          missing = @("node")
+          bootstrapCommand = $hint
+        }
+      }
+      $planOut | ConvertTo-Json -Depth 5
     }
   }
   "install" {

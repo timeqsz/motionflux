@@ -39,9 +39,13 @@ declare module 'three' {
     max: Vector3;
     constructor(min?: Vector3, max?: Vector3);
     setFromObject(object: Object3D): this;
+    getSize(target: Vector3): Vector3;
+    getCenter(target: Vector3): Vector3;
     isEmpty(): boolean;
   }
   export class Object3D {
+    children: Object3D[];
+    isMesh?: boolean;
     position: Vector3;
     rotation: { x: number; y: number; z: number; set(x: number, y: number, z: number): void };
     scale: Vector3 & { setScalar(s: number): void };
@@ -57,6 +61,20 @@ declare module 'three' {
     updateMatrixWorld(force?: boolean): void;
   }
   export class Group extends Object3D {}
+  export class AnimationClip {
+    name: string;
+    duration: number;
+  }
+  export class AnimationAction {
+    play(): this;
+    stop(): this;
+  }
+  export class AnimationMixer {
+    constructor(root: Object3D);
+    clipAction(clip: AnimationClip): AnimationAction;
+    setTime(timeInSeconds: number): this;
+    stopAllAction(): this;
+  }
   export class Scene extends Object3D {
     background: Color | Texture | null;
     environment: Texture | null;
@@ -230,5 +248,18 @@ declare module 'three/addons/postprocessing/ShaderPass.js' {
     uniforms: Record<string, { value: unknown }>;
     constructor(shader: Record<string, unknown>);
     dispose(): void;
+  }
+}
+
+declare module 'three/addons/loaders/GLTFLoader.js' {
+  import { AnimationClip, Group } from 'three';
+  export interface GLTFResult {
+    scene: Group;
+    scenes: Group[];
+    animations: AnimationClip[];
+  }
+  export class GLTFLoader {
+    loadAsync(url: string, onProgress?: (event: ProgressEvent) => void): Promise<GLTFResult>;
+    parseAsync(data: ArrayBuffer | string, path?: string): Promise<GLTFResult>;
   }
 }

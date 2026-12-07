@@ -11,12 +11,11 @@ import { createStandaloneHtml, versionLock } from '../../core/src/export.js';
 import { captureFrames, encodeVideo, ffmpegPath, findBrowser, probeVideo, probeWebGL2, probeWebGPU, toolVersion, videoEncoderArgs, videoFormats, type EncodeOptions, type VideoFormat } from './capture.js';
 import { buildInstallPlan, detectPackageManagers, runInstallStep } from './env.js';
 import { writeDelivery } from './delivery.js';
-import { breakdownPlan, readVideoBreakdown, videoBreakdownPlan } from './breakdown.js';
-import { inspectReferenceVideo } from './video-inspect.js';
+import { breakdownPlan } from './breakdown.js';
+import { inspectReferenceVideo, renderVideoBreakdownFile } from './video-inspect.js';
 import { runMcpStdioServer } from './mcp.js';
-import { breakdownSize, panelHeight } from '../../renderer-browser/src/breakdown.js';
-import { auditStage, captureStageFrames, compileMotionMdProject, compileMotionMdToHtml, initStageProject, listStageTemplates, MotionMdValidationError, parseMotionMd, renderStageVideo, saveMotionMdPlan, startStageServer, synthesizeSfxTrack, SFX_KINDS, type AudioCue, type MotionMdDocument } from '../../stage/src/index.js';
-import { spawn, spawnSync } from 'node:child_process';
+import { breakdownSize } from '../../renderer-browser/src/breakdown.js';
+import { auditStage, captureStageFrames, compileMotionMdProject, compileMotionMdToHtml, initStageProject, MotionMdValidationError, parseMotionMd, renderStageVideo, saveMotionMdPlan, startStageServer, synthesizeSfxTrack, SFX_KINDS, type AudioCue, type MotionMdDocument } from '../../stage/src/index.js';
 
 const resourceRoot = join(dirname(fileURLToPath(import.meta.url)), 'resources');
 const motionfluxRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -77,11 +76,11 @@ function parseFrames(list: string | undefined, total: number): number[] {
   return frames;
 }
 interface Options { out?: string; previous?: string; scene?: string; authoring?: string; frame?: number; backend?: string; frames?: string; browser?: string; transparent?: boolean;
-  width?: number; height?: number; duration?: number; fps?: number; crf?: number; quality?: string; target?: string; manager?: string; apply?: boolean;
-  template?: string; aspect?: string; tiles?: number; text?: string; color?: string; background?: string; title?: string;
+  width?: number; height?: number; duration?: number; fps?: number; crf?: number; quality?: string; target?: string; manager?: string; apply?: boolean; threeD?: boolean;
+  aspect?: string; tiles?: number; text?: string; color?: string; background?: string; title?: string;
   scale?: number; contact?: string; port?: number; noAudio?: boolean; runAudit?: boolean }
 const numeric = ['frame', 'width', 'height', 'duration', 'fps', 'scale', 'port', 'crf', 'tiles'] as const;
-const textual = ['out', 'previous', 'scene', 'authoring', 'backend', 'frames', 'browser', 'quality', 'target', 'manager', 'template', 'aspect', 'text', 'color', 'background', 'title', 'contact'] as const;
+const textual = ['out', 'previous', 'scene', 'authoring', 'backend', 'frames', 'browser', 'quality', 'target', 'manager', 'aspect', 'text', 'color', 'background', 'title', 'contact'] as const;
 function parseArgs(args: string[]): { command: string; positional: string[] } & Options {
   const command = args.shift() ?? 'help';
   const positional: string[] = [];
@@ -93,6 +92,7 @@ function parseArgs(args: string[]): { command: string; positional: string[] } & 
     if (arg === '--no-audio') { options.noAudio = true; continue; }
     if (arg === '--audit') { options.runAudit = true; continue; }
     if (arg === '--apply') { options.apply = true; continue; }
+    if (arg === '--3d') { options.threeD = true; continue; }
     const isNumber = (numeric as readonly string[]).includes(key);
     if (arg.startsWith('--') && (isNumber || (textual as readonly string[]).includes(key))) {
       const value = args[++i];
@@ -102,8 +102,8 @@ function parseArgs(args: string[]): { command: string; positional: string[] } & 
     } else if (arg.startsWith('--')) throw new Error(`USAGE: Unknown option ${arg}.`);
     else positional.push(arg);
   }
-  const supported: Record<string, string[]> = { help: [], mcp: [], templates: [], search: [], patterns: [], compose: ['out'], controls: ['scene'], describe: [], validate: [], study: ['scene', 'out'], sample: ['frame'], preview: ['out'], 'export-html': ['out'], deliver: ['out', 'previous', 'authoring'],
-    init: ['template', 'aspect', 'width', 'height', 'duration', 'fps', 'title'],
+  const supported: Record<string, string[]> = { help: [], mcp: [], search: [], patterns: [], compose: ['out'], controls: ['scene'], describe: [], validate: [], study: ['scene', 'out'], sample: ['frame'], preview: ['out'], 'export-html': ['out'], deliver: ['out', 'previous', 'authoring'],
+    init: ['aspect', 'width', 'height', 'duration', 'fps', 'title', 'threeD'],
     plan: ['out', 'aspect'],
     compile: ['out', 'aspect', 'width', 'height'],
     audit: ['frames', 'out', 'contact', 'browser', 'aspect'],
@@ -118,7 +118,7 @@ function parseArgs(args: string[]): { command: string; positional: string[] } & 
     setup: ['target', 'manager', 'apply', 'browser'] };
   if (!supported[command]) throw new Error(`UNSUPPORTED_COMMAND: ${command}. Use help to see implemented commands.`);
   for (const key of Object.keys(options)) if (!supported[command]!.includes(key)) throw new Error(`USAGE: --${key} is not supported by ${command}.`);
-  if (!['search', 'patterns'].includes(command) && positional.length > (['help', 'mcp', 'templates', 'doctor', 'setup'].includes(command) ? 0 : 1)) throw new Error('USAGE: Too many positional arguments.');
+  if (!['search', 'patterns'].includes(command) && positional.length > (['help', 'mcp', 'doctor', 'setup'].includes(command) ? 0 : 1)) throw new Error('USAGE: Too many positional arguments.');
   return { command, positional, ...options };
 }
 /**
@@ -198,67 +198,6 @@ async function renderBreakdown(scene: MotionSpec, html: string, plan: ReturnType
       blocks: track.blocks.map(({ name, from, to }) => ({ name, seconds: [Math.round(from / sceneFps * 100) / 100, Math.round(to / sceneFps * 100) / 100] })) })),
     audio: false, videoDelivered: true, browser, lock: versionLock(scene) };
 }
-/**
- * A clip cut from the source video with the atom timeline stacked under it. The browser draws only the timeline;
- * FFmpeg trims and scales the source, stacks the two and encodes. The source picture is not otherwise altered.
- */
-async function renderVideoBreakdown(file: string, args: Options): Promise<unknown> {
-  const breakdown = readVideoBreakdown(JSON.parse(await readFile(file, 'utf8')));
-  if (args.title) breakdown.title = args.title;
-  const format = extname(args.out ?? '').slice(1).toLowerCase() as VideoFormat;
-  if (!args.out || !['gif', 'mp4', 'webm'].includes(format)) throw new Error('USAGE: breakdown writes --out <file>.gif, .mp4 or .webm.');
-  const fps = args.fps ?? (format === 'gif' ? 25 : 30);
-  if (!(fps >= 1 && fps <= 60)) throw new Error('USAGE: --fps must be 1–60.');
-  if (format === 'gif' && !Number.isInteger(100 / fps)) throw new Error('USAGE: GIF frame delays are whole hundredths of a second; use --fps 10, 20, 25 or 50.');
-  if (!toolVersion(ffmpegPath())) throw new Error('FFMPEG_MISSING: ffmpeg was not found. Install it or set MOTIONFLUX_FFMPEG_PATH.');
-  const video = resolve(dirname(file), breakdown.source.video);
-  await stat(video).catch(() => { throw new Error(`SOURCE_MISSING: ${video} does not exist. source.video is relative to the breakdown file.`); });
-  const probe = ffmpegPath().replace(/ffmpeg(\.exe)?$/u, 'ffprobe$1');
-  const probed = spawnSync(probe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', video], { encoding: 'utf8' });
-  if (probed.status !== 0) throw new Error(`SOURCE_UNREADABLE: ffprobe could not read ${video}.`);
-  const meta = JSON.parse(probed.stdout) as { streams: { width: number; height: number }[]; format: { duration: string } };
-  const source = meta.streams[0]; const length = Number(meta.format.duration);
-  if (!source) throw new Error(`SOURCE_UNREADABLE: ${video} has no video stream.`);
-  if (breakdown.source.to > length + 0.05) throw new Error(`USAGE: source.to ${breakdown.source.to} s is past the end of the video (${length.toFixed(2)} s).`);
-  const even = (value: number) => Math.round(value / 2) * 2;
-  // Footage has far more colours than a scene, so a GIF of it defaults narrower to stay a few megabytes.
-  const width = even(args.width ?? Math.min(format === 'gif' ? 640 : 960, source.width));
-  if (width < 160 || width > 3840) throw new Error('USAGE: --width must be 160–3840 px.');
-  const pictureHeight = even(source.height * width / source.width);
-  const seconds = breakdown.source.to - breakdown.source.from; const count = Math.max(1, Math.floor(seconds * fps + 1e-9));
-  const plan = videoBreakdownPlan(breakdown, { width, fps, frames: count });
-  const panel = panelHeight(plan) + (panelHeight(plan) % 2);
-  const browser = await findBrowser(args.browser);
-  if (!browser) throw new Error('BROWSER_MISSING: breakdown draws the timeline in a Chrome, Chromium or Edge you already have. None was found; pass --browser <path> or set MOTIONFLUX_BROWSER_PATH.');
-  const work = await mkdtemp(join(tmpdir(), 'motionflux-breakdown-')); const out = resolve(args.out);
-  try {
-    const script = await readFile(join(resourceRoot, 'breakdown-panel.js'), 'utf8');
-    const page = join(work, 'panel.html');
-    await writeFile(page, `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#0f1114"><canvas></canvas><script id="plan-data" type="application/json">${JSON.stringify(plan).replace(/</gu, '\\u003c')}</script><script>${script.replace(/<\/script/giu, '<\\/script')}</script>`);
-    await mkdir(join(work, 'panel'));
-    await captureFrames(page, Array.from({ length: count }, (_, i) => i), browser, false, (frame, png) => writeFile(join(work, 'panel', `${String(frame).padStart(6, '0')}.png`), png));
-    await mkdir(dirname(out), { recursive: true });
-    const stack = `[0:v]fps=${fps},scale=${width}:${pictureHeight}:flags=lanczos,setsar=1[clip];[clip][1:v]vstack=inputs=2`;
-    const encode = format === 'gif' ? ['-filter_complex', `${stack},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`, '-loop', '0']
-      : format === 'mp4' ? ['-filter_complex', `${stack},format=yuv420p`, '-c:v', 'libx264', '-crf', '18', '-movflags', '+faststart']
-      : ['-filter_complex', `${stack},format=yuv420p`, '-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '28'];
-    const result = await new Promise<{ code: number | null; log: string }>((done) => {
-      const child = spawn(ffmpegPath(), ['-y', '-v', 'error', '-ss', String(breakdown.source.from), '-t', String(seconds), '-i', video,
-        '-framerate', String(fps), '-i', join(work, 'panel', '%06d.png'), ...encode, '-an', '-frames:v', String(count), out], { stdio: ['ignore', 'ignore', 'pipe'] });
-      let log = ''; child.stderr.on('data', (chunk: Buffer) => { log += chunk; }); child.once('close', (code) => done({ code, log }));
-    });
-    if (result.code !== 0) throw new Error(`ENCODE_FAILED: ffmpeg exited with code ${result.code}. ${result.log.trim().split('\n').slice(-3).join(' ')}`);
-  } finally { await rm(work, { recursive: true, force: true }); }
-  const written = probeVideo(out); const height = pictureHeight + panel;
-  return { path: out, type: format === 'gif' ? 'image/gif' : `video/${format}`, bytes: (await stat(out)).size, fps,
-    source: { video, from: breakdown.source.from, to: breakdown.source.to, width: source.width, height: source.height },
-    expected: { frames: count, durationSeconds: count / fps, width, height }, written: written ?? 'ffprobe not available; the file was not read back',
-    verified: Boolean(written && written.frames === count && written.width === width && written.height === height && Math.abs(written.durationSeconds - count / fps) <= 1 / fps + 0.01),
-    tracks: plan.tracks.map((track) => ({ atom: track.symbol, name: track.name,
-      seconds: track.blocks.map(({ from, to }) => [Math.round((breakdown.source.from + from / fps) * 100) / 100, Math.round((breakdown.source.from + to / fps) * 100) / 100]),
-      blocks: track.blocks.map(({ name, from, to }) => ({ name, seconds: [Math.round((breakdown.source.from + from / fps) * 100) / 100, Math.round((breakdown.source.from + to / fps) * 100) / 100] })) })),
-    audio: false, videoDelivered: true, browser };
-}
 async function main(): Promise<unknown> {
   const args = parseArgs(process.argv.slice(2));
   const path = args.positional[0];
@@ -267,8 +206,7 @@ async function main(): Promise<unknown> {
       'doctor [--backend all|js|browser|webgl2|webgpu|ffmpeg] [--browser <path>]  (check full runtime environment)',
       'setup [--target all|browser|ffmpeg] [--manager auto|playwright|brew|apt|dnf|pacman|apk|winget|scoop|choco] [--apply]  (plan or install missing runtime dependencies)',
       'mcp  (start zero-dependency Model Context Protocol stdio server for Claude/Cursor/Antigravity/Codex)',
-      'templates  (list built-in Stage & Motion.md commercial templates)',
-      'init <dir> [--template default|saas-launch|hardware-3d|data-story] [--aspect 16:9|9:16|1:1|4:5] [--fps 60] [--duration 240] [--title "…"]',
+      'init <dir> [--3d] [--aspect 16:9|9:16|1:1|4:5] [--width 1920] [--height 1080] [--fps 60] [--duration 180] [--title "…"]',
       'plan <Motion.md> [--aspect 16:9|9:16|1:1|4:5] [--out stage.plan.json]  (parse & validate Motion.md director script + pacing diagnostics)',
       'compile <Motion.md> --out <dir> [--aspect 16:9|9:16|1:1|4:5]  (compile Motion.md into runnable HTML/CSS/SVG/3D Stage project)',
       'audit <stage.html | Motion.md> [--aspect 16:9|9:16|1:1|4:5] [--frames 0,30,60] [--out report.json] [--contact sheet.png] [--browser <path>]',
@@ -279,15 +217,14 @@ async function main(): Promise<unknown> {
       'serve <dir | stage.html> [--port 4178]  (local preview server with /__motionflux/stage/* and /__motionflux/atoms/* mounts)',
       'search <query> --json', 'describe <id> --json',
       'breakdown <scene.json | breakdown.json> --out breakdown.gif|.mp4|.webm [--title "…"] [--width 960] [--fps 25]',
-    ], delivery: 'Zero-dependency MCP server + Motion.md director compiler (multi-aspect 16:9 / 9:16 / 1:1 / 4:5) + HTML/CSS/SVG/WebGL Stage runtime + 3D PBR/CAD studio kit + WCAG/DOM visual audit + procedural SFX + cinema MP4/MOV/WebM/PNG capture.' };
-    case 'templates': return { templates: listStageTemplates() };
+    ], delivery: 'Zero-dependency MCP server + Motion.md director compiler (multi-aspect 16:9 / 9:16 / 1:1 / 4:5) + HTML/CSS/SVG/WebGL Stage runtime + optional Three.js/glTF 3D studio + WCAG/DOM visual audit + procedural SFX + cinema MP4/MOV/WebM/PNG capture.' };
     case 'init': {
-      if (!path) throw new Error('USAGE: init <new-directory> [--template default|saas-launch|hardware-3d|data-story] [--aspect 16:9|9:16|1:1|4:5] [--width 1920] [--height 1080] [--fps 60] [--duration 240]');
+      if (!path) throw new Error('USAGE: init <new-directory> [--3d] [--aspect 16:9|9:16|1:1|4:5] [--width 1920] [--height 1080] [--fps 60] [--duration 180]');
       const runtimeSource = join(motionfluxRoot, 'stage', 'runtime.mjs');
       const hasRuntime = await stat(runtimeSource).then(() => true, () => false);
       return initStageProject({
         outDir: path,
-        ...(args.template !== undefined ? { template: args.template } : {}),
+        ...(args.threeD !== undefined ? { threeD: args.threeD } : {}),
         ...(args.aspect !== undefined ? { aspect: args.aspect } : {}),
         ...(args.width !== undefined ? { width: args.width } : {}),
         ...(args.height !== undefined ? { height: args.height } : {}),
@@ -571,7 +508,16 @@ async function main(): Promise<unknown> {
       }
       if (args.command === 'breakdown' && path) {
         const raw: unknown = JSON.parse(await readFile(resolve(path), 'utf8'));
-        if (raw && typeof raw === 'object' && 'source' in raw) return renderVideoBreakdown(resolve(path), args);
+        if (raw && typeof raw === 'object' && 'source' in raw) {
+          return renderVideoBreakdownFile(resolve(path), {
+            outPath: args.out ?? '',
+            ...(args.browser ? { browser: args.browser } : {}),
+            ...(args.title ? { title: args.title } : {}),
+            ...(args.width !== undefined ? { width: args.width } : {}),
+            ...(args.fps !== undefined ? { fps: args.fps } : {}),
+            resourceRoot,
+          });
+        }
       }
       const scene = await readScene(path);
       if (args.command === 'sample') return { state: compileScene(scene).evaluate(args.frame ?? 0), lock: versionLock(scene) };

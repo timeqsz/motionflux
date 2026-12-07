@@ -58,8 +58,6 @@ export interface StageScene {
   notes?: string;
 }
 
-export type StageTemplateId = 'default' | 'saas-launch' | 'hardware-3d' | 'data-story';
-
 export interface StageMeta {
   version: 'stage-1';
   width: number;

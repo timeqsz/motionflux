@@ -99,7 +99,7 @@ test('CLI init and sfx commands scaffold a runnable HTML stage and synthesize WA
     assert.ok((await stat(join(projectDir, 'runtime.mjs'))).isFile());
     const html = await readFile(join(projectDir, 'index.html'), 'utf8');
     assert.match(html, /createStage/);
-    assert.match(html, /data-mf-scene="intro"/);
+    assert.match(html, /data-mf-scene="main"/);
 
     // Refuses to overwrite existing directory
     assert.throws(() =>

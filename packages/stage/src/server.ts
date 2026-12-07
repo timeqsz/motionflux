@@ -30,6 +30,8 @@ const MIME: Record<string, string> = {
   '.ogg': 'audio/ogg',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.bin': 'application/octet-stream',
+  '.hdr': 'application/octet-stream',
   '.wasm': 'application/wasm',
 };
 

@@ -12,6 +12,16 @@ MOTION_CLI="$SCRIPT_DIR/motion.mjs"
 ACTION="${1:-check}"
 TARGET="${2:-all}"
 
+if [ "${MOTIONFLUX_NO_PATH_FALLBACK:-0}" != "1" ]; then
+  for d in /opt/homebrew/bin /usr/local/bin /home/linuxbrew/.linuxbrew/bin; do
+    case ":$PATH:" in
+      *":$d:"*) ;;
+      *) [ -d "$d" ] && PATH="$PATH:$d" ;;
+    esac
+  done
+  export PATH
+fi
+
 has_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
@@ -35,19 +45,28 @@ run_privileged() {
   fi
 }
 
+priv_prefix() {
+  if [ "$(id -u)" -eq 0 ]; then
+    printf ''
+  else
+    printf 'sudo -n '
+  fi
+}
+
 node_install_hint() {
+  P=$(priv_prefix)
   if has_cmd fnm; then
-    echo "fnm install 22 && fnm default 22"
+    echo "fnm install 22 && fnm use 22 && fnm default 22"
   elif has_cmd brew; then
-    echo "brew install node@22 && brew link --overwrite --force node@22"
+    echo "brew install node"
   elif has_cmd apt-get; then
-    echo "sudo apt-get update && sudo apt-get install -y nodejs npm"
+    echo "${P}apt-get update && ${P}apt-get install -y nodejs npm"
   elif has_cmd dnf; then
-    echo "sudo dnf install -y nodejs"
+    echo "${P}dnf install -y nodejs"
   elif has_cmd pacman; then
-    echo "sudo pacman -S --noconfirm nodejs npm"
+    echo "${P}pacman -S --noconfirm nodejs npm"
   elif has_cmd apk; then
-    echo "sudo apk add nodejs npm"
+    echo "${P}apk add nodejs npm"
   else
     echo "Install Node.js >= 22 from https://nodejs.org/"
   fi
@@ -62,6 +81,7 @@ install_node22() {
     fnm install 22
     eval "$(fnm env)"
     fnm use 22
+    fnm default 22
   elif has_cmd brew; then
     brew install node
   elif has_cmd apt-get; then

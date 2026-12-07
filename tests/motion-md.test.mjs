@@ -47,11 +47,11 @@ test('stage runtime transition, cameraRig2D, beatPulse, and WCAG contrast helper
   assert.equal(rt.beatPulse(20, 20), 1);
 });
 
-test('Motion.md parser, validator, copy-density check, templates, plan, and compile work end-to-end', async () => {
+test('Motion.md parser, validator, copy-density check, blank init (2D & --3d), plan, and compile work end-to-end', async () => {
   const stagePkg = await import(pathToFileURL(join(root, 'packages/stage/dist/index.js')).href);
 
   const md = `---
-title: Calibre Showcase
+title: Product Showcase
 width: 1920
 height: 1080
 fps: 60
@@ -60,14 +60,14 @@ theme: obsidian
 quality: cinema
 ---
 
-## Scene hero: Precision Calibre
+## Scene hero: 3D Model Showcase
 - duration: 2.0s
 - layout: studio-3d
-- rig: watch
-- camera: orbit(-24deg -> 18deg, elevation: 20deg, distance: 2.3)
+- model: ./product.glb
+- camera: orbit(-24deg -> 18deg, elevation: 20deg, distance: 2.8)
 - sfx: sub-hit@0f, tick@30f(gain=0.4,pitch=1.2)
 - headline: Engineered Motion
-- subhead: Involute gear train and sapphire optics.
+- subhead: Three.js studio lighting with external glTF support.
 
 ## Scene stats: Benchmarks
 - duration: 1.5s
@@ -75,7 +75,7 @@ quality: cinema
 - transition: wipe-left 18f
 - sfx: whoosh@0f, chime@20f
 - headline: Verified Output
-- metrics: 28,800 vph | Beat Lock, CRF 15 | Cinema
+- metrics: 60 FPS | Deterministic Lock, CRF 15 | Cinema
 `;
 
   const doc = stagePkg.parseMotionMd(md);
@@ -83,11 +83,12 @@ quality: cinema
   assert.equal(doc.durationFrames, 210);
   assert.equal(doc.usesStudio3D, true);
   assert.equal(doc.scenes.length, 2);
+  assert.equal(doc.scenes[0].model, './product.glb');
   assert.deepEqual([doc.scenes[0].startFrame, doc.scenes[0].endFrame], [0, 120]);
   assert.deepEqual([doc.scenes[1].startFrame, doc.scenes[1].endFrame], [120, 210]);
   assert.deepEqual(doc.scenes[1].transitionIn, { kind: 'wipe-left', durationFrames: 18 });
   assert.deepEqual(doc.scenes[1].metrics, [
-    { value: '28,800 vph', label: 'Beat Lock' },
+    { value: '60 FPS', label: 'Deterministic Lock' },
     { value: 'CRF 15', label: 'Cinema' },
   ]);
   assert.equal(doc.audio.length, 4);
@@ -116,24 +117,40 @@ fps: 30
     /shorter than scene duration/,
   );
 
-  // CLI templates, init --template, plan, and compile
-  const tplList = JSON.parse(execFileSync(process.execPath, [cli, 'templates'], { encoding: 'utf8' }));
-  assert.equal(tplList.ok, true);
-  assert.deepEqual(
-    tplList.result.templates.map((t) => t.id),
-    ['default', 'saas-launch', 'hardware-3d', 'data-story'],
-  );
+  // Templates command and --template flag are cleanly removed
+  const runFail = (...args) => {
+    try {
+      execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+      assert.fail(`Expected failure for: ${args.join(' ')}`);
+    } catch (err) {
+      return JSON.parse(err.stdout);
+    }
+  };
+  assert.equal(runFail('templates').error.code, 'UNSUPPORTED_COMMAND');
 
   const work = await mkdtemp(join(tmpdir(), 'motionflux-md-cli-'));
   try {
-    for (const tpl of ['saas-launch', 'hardware-3d', 'data-story']) {
-      const dir = join(work, tpl);
-      const initOut = JSON.parse(execFileSync(process.execPath, [cli, 'init', dir, '--template', tpl], { encoding: 'utf8' }));
-      assert.equal(initOut.ok, true);
-      assert.equal(initOut.result.template, tpl);
-      assert.ok((await stat(join(dir, 'index.html'))).isFile());
-      assert.ok((await stat(join(dir, 'Motion.md'))).isFile());
-    }
+    assert.equal(runFail('init', join(work, 'bad'), '--template', 'foo').error.code, 'USAGE');
+
+    // Blank 2D init
+    const dir2d = join(work, 'blank-2d');
+    const init2d = JSON.parse(execFileSync(process.execPath, [cli, 'init', dir2d], { encoding: 'utf8' }));
+    assert.equal(init2d.ok, true);
+    assert.equal(init2d.result.threeD, false);
+    assert.ok((await stat(join(dir2d, 'index.html'))).isFile());
+    assert.ok((await stat(join(dir2d, 'Motion.md'))).isFile());
+    assert.doesNotMatch(await readFile(join(dir2d, 'index.html'), 'utf8'), /studio\.mjs/);
+
+    // Blank 3D init (--3d)
+    const dir3d = join(work, 'blank-3d');
+    const init3d = JSON.parse(execFileSync(process.execPath, [cli, 'init', dir3d, '--3d', '--aspect', '9:16'], { encoding: 'utf8' }));
+    assert.equal(init3d.ok, true);
+    assert.equal(init3d.result.threeD, true);
+    assert.equal(init3d.result.width, 1080);
+    assert.equal(init3d.result.height, 1920);
+    const html3d = await readFile(join(dir3d, 'index.html'), 'utf8');
+    assert.match(html3d, /createStudioRig/);
+    assert.match(html3d, /loadModel/);
 
     const mdFile = join(work, 'custom.Motion.md');
     await writeFile(mdFile, md);
@@ -148,7 +165,9 @@ fps: 30
     assert.equal(compOut.ok, true);
     const html = await readFile(compOut.result.entry, 'utf8');
     assert.match(html, /createStudioRig/);
+    assert.match(html, /loadModel/);
     assert.match(html, /wipe-left/);
+    assert.doesNotMatch(html, /createInvoluteGearGeometry|rigGroups/);
   } finally {
     await rm(work, { recursive: true, force: true });
   }

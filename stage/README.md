@@ -39,32 +39,29 @@
 </script>
 ```
 
-## 挂载物理 3D 摄影棚与精密机械套件（`studio.mjs`）
+## 挂载 3D 舞台与 glTF 模型（`studio.mjs`）
 
-制作硬件、钟表、光学镜头等实物视频时，直接在舞台内放一张 `<canvas data-mf-allow-bleed>`，通过 `/__motionflux/atoms/studio.mjs` 挂载物理 PBR 摄影棚与 CAD 机械构件（详见 [studio.md](../atoms/studio.md) 与 [实物 3D 规范](../references/physical-3d.md)），上层继续叠加真实 HTML/CSS/SVG 排版并接受 `audit` 审计：
+需要三维场景时，直接在舞台内放一张 `<canvas data-mf-allow-bleed>`，通过 `/__motionflux/atoms/studio.mjs` 挂载 Three.js 棚拍环境并加载外部 `.glb` / `.gltf` 模型或自定义三维网格（详见 [studio.md](../atoms/studio.md) 与 [3D 舞台指南](../references/3d-stage.md)），上层继续叠加真实 HTML/CSS/SVG 排版并接受 `audit` 审计：
 
 ```html
 <div id="stage" data-mf-stage>
   <canvas id="studio-canvas" width="1920" height="1080" data-mf-allow-bleed
     style="position:absolute;inset:0;width:100%;height:100%"></canvas>
   <section data-mf-scene="hero" style="position:relative;z-index:1;padding:72px">
-    <h1 data-mf-id="headline">CHRONO CALIBRE</h1>
+    <h1 data-mf-id="headline">PRODUCT 3D STAGE</h1>
   </section>
 </div>
 
 <script type="module">
-  import { createStage } from './runtime.mjs';
-  import { THREE, createStudioRig, createStudioBackdrop, createInvoluteGearGeometry } from '/__motionflux/atoms/studio.mjs';
+  import { createStage, lerp } from './runtime.mjs';
+  import { createStudioRig, createStudioBackdrop, loadModel } from '/__motionflux/atoms/studio.mjs';
 
   const canvas = document.getElementById('studio-canvas');
   const studio = createStudioRig({ canvas, width: 1920, height: 1080, shadowBounds: 2.6, seed: 42 });
-  studio.scene.add(createStudioBackdrop({ y: -0.65, radius: 9 }).mesh);
+  studio.scene.add(createStudioBackdrop({ y: -0.68, radius: 9 }).mesh);
 
-  const gear = new THREE.Mesh(
-    createInvoluteGearGeometry({ teeth: 60, pitchRadius: 0.6, spokes: 5, thickness: 0.05 }),
-    studio.materials.roseGold,
-  );
-  studio.scene.add(gear);
+  const asset = await loadModel('./product.glb', { targetSize: 1.5, align: 'center' });
+  studio.scene.add(asset.group);
   await studio.renderer.compileAsync(studio.scene, studio.camera);
 
   createStage({
@@ -73,10 +70,11 @@
     fps: 60,
     durationFrames: 240,
     scenes: [{ id: 'hero', startFrame: 0, endFrame: 240 }],
-    audio: [{ atFrame: 0, sfx: 'sub-hit', gain: 0.5 }],
-    onFrame({ frame }) {
-      gear.rotation.y = frame * 0.01;
-      studio.camera.position.set(0, 1.2, 2.3);
+    audio: [{ atFrame: 0, sfx: 'whoosh-soft', gain: 0.45 }],
+    onFrame({ frame, localTime, localProgress }) {
+      asset.setTime(localTime);
+      const az = lerp(-0.35, 0.35, localProgress);
+      studio.camera.position.set(Math.sin(az) * 2.5, 1.1, Math.cos(az) * 2.5);
       studio.camera.lookAt(0, 0, 0);
       studio.render({ frame });
     },
@@ -123,8 +121,8 @@ CLI 在真实 Chrome 中检查关键帧并输出结构化 JSON（每条问题附
 
 ```sh
 node scripts/motion.mjs doctor
-node scripts/motion.mjs templates
-node scripts/motion.mjs init work/demo --template hardware-3d --fps 60 --duration 240
+node scripts/motion.mjs init work/demo --aspect 16:9 --fps 60 --duration 180
+node scripts/motion.mjs init work/demo-3d --3d --aspect 16:9 --fps 60 --duration 180
 node scripts/motion.mjs plan work/demo/Motion.md
 node scripts/motion.mjs compile work/demo/Motion.md --out work/demo-compiled
 node scripts/motion.mjs audit work/demo/index.html --contact work/demo/contact.png --out work/demo/audit.json

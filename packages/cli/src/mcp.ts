@@ -8,13 +8,12 @@ import {
   compileMotionMdProject,
   compileMotionMdToHtml,
   initStageProject,
-  listStageTemplates,
   parseMotionMd,
   renderStageVideo,
 } from '../../stage/src/index.js';
 import { ffmpegPath, findBrowser, probeWebGL2, probeWebGPU, toolVersion } from './capture.js';
 import { buildInstallPlan, detectPackageManagers, runInstallStep } from './env.js';
-import { inspectReferenceVideo } from './video-inspect.js';
+import { inspectReferenceVideo, renderVideoBreakdownFile } from './video-inspect.js';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -27,9 +26,10 @@ const MCP_RESOURCES = [
   { uri: 'motionflux://docs/skill', name: 'MotionFlux Skill Overview', mimeType: 'text/markdown', relPath: 'SKILL.md' },
   { uri: 'motionflux://docs/stage', name: 'Stage Runtime Protocol (stage-1)', mimeType: 'text/markdown', relPath: 'stage/README.md' },
   { uri: 'motionflux://docs/motion-md', name: 'Motion.md Director Script Spec', mimeType: 'text/markdown', relPath: 'references/motion-md.md' },
-  { uri: 'motionflux://docs/physical-3d', name: 'Physical 3D & Mechanical Engineering Rules', mimeType: 'text/markdown', relPath: 'references/physical-3d.md' },
-  { uri: 'motionflux://docs/studio', name: '3D PBR & CAD Studio Kit (studio.mjs)', mimeType: 'text/markdown', relPath: 'atoms/studio.md' },
+  { uri: 'motionflux://docs/3d-stage', name: '3D Stage & glTF/Three.js Guide', mimeType: 'text/markdown', relPath: 'references/3d-stage.md' },
+  { uri: 'motionflux://docs/studio', name: '3D Stage Studio Helper (studio.mjs)', mimeType: 'text/markdown', relPath: 'atoms/studio.md' },
   { uri: 'motionflux://docs/install', name: 'Environment Check & Automated Setup', mimeType: 'text/markdown', relPath: 'references/install.md' },
+  { uri: 'motionflux://docs/breakdown', name: 'Reference Video Breakdown Guide', mimeType: 'text/markdown', relPath: 'references/breakdown.md' },
   { uri: 'motionflux://docs/catalog', name: '53 2D Motion Atoms Catalog', mimeType: 'text/markdown', relPath: 'assets/catalog.md' },
 ] as const;
 
@@ -62,11 +62,6 @@ const MCP_TOOLS = [
     },
   },
   {
-    name: 'motionflux_templates',
-    description: 'List built-in commercial Stage and Motion.md templates (default, saas-launch, hardware-3d, data-story).',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
     name: 'motionflux_search_atoms',
     description: 'Search the 53 zero-dependency pure motion atoms by effect, property, or keyword.',
     inputSchema: {
@@ -79,12 +74,12 @@ const MCP_TOOLS = [
   },
   {
     name: 'motionflux_init',
-    description: 'Scaffold a runnable Stage HTML + Motion.md project from a built-in commercial template.',
+    description: 'Scaffold a clean blank Stage HTML + Motion.md project (2D by default, or WebGL/Three.js 3D with threeD=true).',
     inputSchema: {
       type: 'object',
       properties: {
         outDir: { type: 'string', description: 'Target directory to create.' },
-        template: { type: 'string', enum: ['default', 'saas-launch', 'hardware-3d', 'data-story'] },
+        threeD: { type: 'boolean', description: 'Pre-wire a blank WebGL/Three.js 3D canvas via atoms/studio.mjs.' },
         aspect: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
         width: { type: 'number' },
         height: { type: 'number' },
@@ -163,6 +158,22 @@ const MCP_TOOLS = [
         tiles: { type: 'number', description: 'Number of contact sheet tiles (4–24, default 9).' },
       },
       required: ['videoPath', 'outDir'],
+    },
+  },
+  {
+    name: 'motionflux_breakdown',
+    description: 'Render a reference video breakdown ("source clip + synchronized atom timeline tracks" stacked MP4, GIF, or WebM) from a breakdown.json file.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path to breakdown.json (e.g. edited from breakdown.template.json).' },
+        outPath: { type: 'string', description: 'Output file path ending in .mp4, .gif, or .webm.' },
+        title: { type: 'string', description: 'Optional timeline header title override.' },
+        width: { type: 'number', description: 'Optional output width in pixels (160–3840).' },
+        fps: { type: 'number', description: 'Optional output frame rate (1–60; GIF supports 10, 20, 25, or 50).' },
+        browser: { type: 'string', description: 'Optional explicit browser executable path.' },
+      },
+      required: ['path', 'outPath'],
     },
   },
 ] as const;
@@ -261,6 +272,10 @@ export async function dispatchMcpRequest(
           const browserArg = typeof toolArgs.browser === 'string' ? toolArgs.browser : undefined;
           const jsOk = Number(process.versions.node.split('.')[0]) >= 22;
           if (backend === 'js') return { backend, available: jsOk, node: process.version, capabilities: capabilities.length };
+          if (backend === 'browser') {
+            const br = await findBrowser(browserArg);
+            return br ? { backend, available: true, path: br, version: toolVersion(br, '--version') ?? 'unknown' } : { backend, available: false };
+          }
           if (backend === 'webgl2') {
             const br = await findBrowser(browserArg);
             return br ? { backend, browser: br, ...(await probeWebGL2(br)) } : { backend, available: false };
@@ -268,6 +283,13 @@ export async function dispatchMcpRequest(
           if (backend === 'webgpu') {
             const br = await findBrowser(browserArg);
             return br ? { backend, browser: br, ...(await probeWebGPU(br)) } : { backend, available: false };
+          }
+          if (backend === 'ffmpeg') {
+            const ffBin = ffmpegPath();
+            const ff = toolVersion(ffBin);
+            return ff
+              ? { backend, available: true, path: ffBin, version: ff, probe: toolVersion(ffBin.replace(/ffmpeg(\.exe)?$/u, 'ffprobe$1')) !== undefined }
+              : { backend, available: false };
           }
           const br = await findBrowser(browserArg);
           const ff = toolVersion(ffmpegPath());
@@ -309,10 +331,6 @@ export async function dispatchMcpRequest(
         });
       }
 
-      if (name === 'motionflux_templates') {
-        return wrapToolResult(async () => ({ templates: listStageTemplates() }));
-      }
-
       if (name === 'motionflux_search_atoms') {
         return wrapToolResult(async () => ({
           capabilities: searchCapabilities(String(toolArgs.query ?? '')),
@@ -323,7 +341,7 @@ export async function dispatchMcpRequest(
         return wrapToolResult(async () =>
           initStageProject({
             outDir: String(toolArgs.outDir),
-            ...(typeof toolArgs.template === 'string' ? { template: toolArgs.template } : {}),
+            ...(typeof toolArgs.threeD === 'boolean' ? { threeD: toolArgs.threeD } : {}),
             ...(typeof toolArgs.aspect === 'string' ? { aspect: toolArgs.aspect } : {}),
             ...(typeof toolArgs.width === 'number' ? { width: toolArgs.width } : {}),
             ...(typeof toolArgs.height === 'number' ? { height: toolArgs.height } : {}),
@@ -422,6 +440,19 @@ export async function dispatchMcpRequest(
           inspectReferenceVideo(String(toolArgs.videoPath), {
             outDir: String(toolArgs.outDir),
             ...(typeof toolArgs.tiles === 'number' ? { tiles: toolArgs.tiles } : {}),
+          }),
+        );
+      }
+
+      if (name === 'motionflux_breakdown') {
+        return wrapToolResult(async () =>
+          renderVideoBreakdownFile(resolve(String(toolArgs.path)), {
+            outPath: String(toolArgs.outPath),
+            ...(typeof toolArgs.title === 'string' ? { title: toolArgs.title } : {}),
+            ...(typeof toolArgs.width === 'number' ? { width: toolArgs.width } : {}),
+            ...(typeof toolArgs.fps === 'number' ? { fps: toolArgs.fps } : {}),
+            ...(typeof toolArgs.browser === 'string' ? { browser: toolArgs.browser } : {}),
+            resourceRoot: join(motionfluxRoot, 'scripts', 'resources'),
           }),
         );
       }

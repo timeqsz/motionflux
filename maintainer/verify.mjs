@@ -52,7 +52,8 @@ try {
   const ids = catalog.map(entry => entry.id).sort();
   const expected = ['SKILL.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'VERSION.json', 'manifest.json', 'assets/catalog.md', 'assets/catalog-index.json',
     'stage/README.md', 'stage/runtime.mjs', 'scripts/motion.mjs', 'scripts/env.sh', 'scripts/env.ps1',
-    'references/install.md', 'references/mcp.md', 'references/motion-md.md', 'references/physical-3d.md', 'references/three-license.txt',
+    'scripts/resources/OFL.txt', 'scripts/resources/breakdown-panel.js', 'scripts/resources/standalone.js',
+    'references/install.md', 'references/mcp.md', 'references/motion-md.md', 'references/3d-stage.md', 'references/breakdown.md', 'references/three-license.txt',
     'atoms/README.md', 'atoms/draw.mjs', 'atoms/index.mjs', 'atoms/studio.md', 'atoms/studio.mjs',
     ...ids.flatMap(id => [`atoms/${id}.md`, `atoms/${id}.mjs`])];
   assert.deepEqual([...entries.keys()].sort(), expected.map(path => `motionflux/${path}`).sort());
@@ -62,7 +63,8 @@ try {
   assert.ok(Math.abs(stageMod.spring(2) - 1) < 0.01);
   const studioMod = await import(pathToFileURL(join(root, 'atoms/studio.mjs')).href);
   assert.equal(typeof studioMod.createStudioRig, 'function');
-  assert.equal(typeof studioMod.createInvoluteGearGeometry, 'function');
+  assert.equal(typeof studioMod.loadModel, 'function');
+  assert.equal(typeof studioMod.GLTFLoader, 'function');
   const { atoms, drawAtom } = await import(pathToFileURL(join(root, 'atoms/index.mjs')).href);
   assert.deepEqual(Object.keys(atoms).sort(), ids);
   assert.equal(typeof drawAtom, 'function');
@@ -74,6 +76,9 @@ try {
   const setupOut = JSON.parse(execFileSync(process.execPath, [join(root, 'scripts/motion.mjs'), 'setup', '--browser', '/nonexistent/chrome'], { encoding: 'utf8' }));
   assert.equal(setupOut.ok, true);
   assert.equal(setupOut.result.applied, false);
+  for (const resFile of ['breakdown-panel.js', 'standalone.js', 'OFL.txt']) {
+    assert.ok((await stat(join(root, 'scripts/resources', resFile))).size > 0, `Packaged scripts/resources/${resFile} must be non-empty`);
+  }
   console.log(JSON.stringify({ verified: true, atoms: ids.length, files: entries.size, zipBytes: zip.length, sha256: metadata.sha256 }));
 } finally {
   await rm(temp, { recursive: true, force: true });

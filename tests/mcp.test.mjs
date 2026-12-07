@@ -22,8 +22,11 @@ test('MCP stdio server handles JSONL and Content-Length framing for initialize, 
       { jsonrpc: '2.0', id: 2, method: 'tools/list' },
       { jsonrpc: '2.0', id: 3, method: 'resources/list' },
       { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'motionflux://docs/motion-md' } },
-      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'motionflux_templates', arguments: {} } },
-      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'motionflux_init', arguments: { outDir: projectDir, template: 'saas-launch', aspect: '9:16' } } },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'motionflux_search_atoms', arguments: { query: 'spring' } } },
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'motionflux_init', arguments: { outDir: projectDir, aspect: '9:16', threeD: true } } },
+      { jsonrpc: '2.0', id: 7, method: 'resources/read', params: { uri: 'motionflux://docs/breakdown' } },
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'motionflux_doctor', arguments: { backend: 'browser', browser: '/nonexistent/chrome' } } },
+      { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'motionflux_breakdown', arguments: { path: join(work, 'missing-breakdown.json'), outPath: join(work, 'out.mp4') } } },
     ];
     for (const r of requests) {
       child.stdin.write(`${JSON.stringify(r)}\n`);
@@ -38,20 +41,31 @@ test('MCP stdio server handles JSONL and Content-Length framing for initialize, 
     });
 
     const replies = stdout.trim().split('\n').map((line) => JSON.parse(line));
-    assert.equal(replies.length, 6, 'Notification produces no reply; 6 requests produce 6 replies');
+    assert.equal(replies.length, 9, 'Notification produces no reply; 9 requests produce 9 replies');
     assert.equal(replies[0].result.serverInfo.name, 'motionflux');
-    assert.equal(replies[0].result.serverInfo.version, '0.8.0');
-    assert.ok(replies[1].result.tools.length >= 10);
-    assert.ok(replies[2].result.resources.some((r) => r.uri === 'motionflux://docs/motion-md'));
+    assert.equal(replies[0].result.serverInfo.version, '0.9.0');
+    assert.equal(replies[1].result.tools.length, 10);
+    assert.equal(replies[1].result.tools.some((t) => t.name === 'motionflux_breakdown'), true);
+    assert.equal(replies[1].result.tools.some((t) => t.name === 'motionflux_templates'), false);
+    assert.ok(replies[2].result.resources.some((r) => r.uri === 'motionflux://docs/3d-stage'));
+    assert.ok(replies[2].result.resources.some((r) => r.uri === 'motionflux://docs/breakdown'));
+    assert.equal(replies[2].result.resources.some((r) => r.uri === 'motionflux://docs/physical-3d'), false);
     assert.match(replies[3].result.contents[0].text, /Motion\.md/);
 
-    const tplPayload = JSON.parse(replies[4].result.content[0].text);
-    assert.equal(tplPayload.templates.length, 4);
+    const searchPayload = JSON.parse(replies[4].result.content[0].text);
+    assert.ok(Array.isArray(searchPayload.capabilities) && searchPayload.capabilities.length > 0);
 
     const initPayload = JSON.parse(replies[5].result.content[0].text);
+    assert.equal(initPayload.threeD, true);
     assert.equal(initPayload.width, 1080);
     assert.equal(initPayload.height, 1920);
     assert.ok((await stat(join(projectDir, 'index.html'))).isFile());
+
+    assert.match(replies[6].result.contents[0].text, /breakdown\.json/);
+    const browserDoctorPayload = JSON.parse(replies[7].result.content[0].text);
+    assert.equal(browserDoctorPayload.backend, 'browser');
+    assert.equal(browserDoctorPayload.available, false);
+    assert.equal(replies[8].result.isError, true);
 
     // 2. Test Content-Length header framing compatibility
     const childCl = spawn(process.execPath, [cli, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
